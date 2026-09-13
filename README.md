@@ -2,8 +2,8 @@
 
 一个装在安卓手机上、像 App 一样使用的小说创作工作台。稿子存在手机本地，断网也能写。
 
-> 当前状态：**第一版（地基版）已完成并通过手机视口验收**
-> 最新存档：`v0.2.0-20260913`
+> 当前状态：**第一版（地基版）已完成并通过手机视口验收（13 项全绿）**
+> 最新存档：`v0.2.2-20260913`
 
 ---
 
@@ -56,7 +56,9 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
 
 它会自己起静态服务、拉一个无头 Chrome 按 **390×844 手机视口**走一遍真实操作：
 新建作品 → 打字 → 自动保存 → 开目录加章 → 建设定卡 → 刷新验证稿子还在 → 导出全书 →
-检查 manifest 与 Service Worker，同时抓运行时错误和横向溢出。
+检查 manifest 与 Service Worker → 数据操作回归（跨卷移动/排序/删除/备份导入）→
+**主题配色（在强制开启「自动深色」的环境下采样真实像素）**，
+同时抓运行时错误和横向溢出。共 13 项。
 
 截图落在 `/tmp/moxia-shots/`，导出的文件落在 `/tmp/moxia-downloads/`。全部通过才会退出码 0。
 
@@ -90,6 +92,7 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
     │   │   ├── store.ts           # 业务数据读写（书/卷/章/卡/设置/备份）
     │   │   ├── router.ts          # hash 路由，安卓返回键可用
     │   │   ├── settings.ts        # 排版设置
+    │   │   ├── theme.ts           # 明暗主题 + color-scheme（防安卓自动反色）
     │   │   ├── text.ts            # 字数、时间、Markdown 生成、下载
     │   │   ├── exportBook.ts      # 导出与备份
     │   │   └── toast.ts
@@ -184,3 +187,30 @@ git checkout main              # 看完回到最新
 
 网关地址 `https://beizhi.sylu.cc/v1`，配置参考 `~/Desktop/novelforge/.config/settings.json`。
 **密钥不要写进代码、不要提交到 git** —— 第二版会让用户在 App 设置里自己填，存在手机本地。
+
+---
+
+## 八、安卓「自动深色」这个大坑（已修，2026-09-13）
+
+**现象**：电脑上看两套主题差别很大，手机上选「浅色」画面却是黑的，跟「深色」几乎一样。
+
+**原因**：安卓浏览器（Chrome 及国产 Chromium 内核浏览器）有一套 **Auto Dark Theme**：
+页面如果没有声明 `color-scheme`，浏览器就认为它「只支持浅色」，于是**主动把整个页面压暗**。
+电脑上的浏览器默认不开这个功能，所以只在手机上暴露。
+
+**修法**：明确声明 `color-scheme`，告诉浏览器「明暗我自己画，别插手」：
+
+- `src/lib/theme.ts` —— `applyThemeToDocument()` 同步设置 `data-theme` 与 `color-scheme`
+  （浅色 → `only light`，深色 → `only dark`）。
+- `src/styles.css` —— `:root { color-scheme: only light }` / `[data-theme='dark'] { color-scheme: only dark }`。
+- `index.html` —— `<head>` 里的内联脚本在**画第一帧之前**就读 `localStorage` 定好主题，
+  顺便消掉深色模式下的白屏闪烁。
+- 主题选择同时镜像进 `localStorage`（键名 `moxia.theme`），供上面的脚本同步读取。
+
+**以后加新页面 / 新配色时注意**：不要把颜色写死在 HTML 内联样式里（首屏那几行除外），
+一律走 CSS 变量；改主题时记得 `color-scheme` 要跟着变。
+
+**验收怎么防它回归**：`verify_mobile.mjs` 第 13 节会用 CDP 的
+`Emulation.setAutoDarkModeOverride` 强制打开「自动深色」，然后**截图采样真实像素**断言
+浅色够浅、深色够深、两者亮度差 ≥120。光比对 CSS 变量查不出这个毛病——变量一直是对的，
+被压暗的是最终画面。

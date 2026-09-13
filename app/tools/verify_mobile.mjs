@@ -637,6 +637,92 @@ if (jsonFiles.length > 0) {
   await shot('12-after-restore')
 }
 
+/* ============================================================
+   【13】主题：浅色必须真是浅色，深色必须真是深色
+   ------------------------------------------------------------
+   安卓浏览器有「自动深色」(Auto Dark Theme) 机制：页面不声明 color-scheme 时，
+   浏览器会把浅色页面自己压暗 —— 用户选「浅色」却看到黑的，跟「深色」几乎一样。
+   这里用 CDP 把「自动深色」强制打开，然后**直接采样渲染出来的像素**来断言，
+   光看 CSS 变量是看不出来的（变量一直是对的，被压暗的是最终画面）。
+   ============================================================ */
+console.log('【13】主题配色（在「自动深色」强制开启下验证）')
+
+try {
+  await send('Emulation.setAutoDarkModeOverride', { enabled: true })
+  console.log('  已强制开启浏览器的「自动深色」（模拟安卓手机）')
+} catch (error) {
+  console.log('  无法开启自动深色模拟：', error.message)
+}
+
+/** 采样页面上某一点的**真实渲染颜色**（不是 CSS 值，是最终像素） */
+const samplePixel = async (x, y) => {
+  const shotData = await send('Page.captureScreenshot', {
+    format: 'png',
+    clip: { x, y, width: 4, height: 4, scale: 1 },
+  })
+  const value = await evalJs(`(async () => {
+    const img = new Image()
+    await new Promise((res, rej) => {
+      img.onload = res
+      img.onerror = () => rej(new Error('截图解码失败'))
+      img.src = 'data:image/png;base64,${shotData.data}'
+    })
+    const canvas = document.createElement('canvas')
+    canvas.width = img.width
+    canvas.height = img.height
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(img, 0, 0)
+    const d = ctx.getImageData(1, 1, 1, 1).data
+    return d[0] + ',' + d[1] + ',' + d[2]
+  })()`)
+  return value.split(',').map(Number)
+}
+
+const switchTheme = async (label) => {
+  await evalJs(`location.hash = '#/settings'; true`)
+  await sleep(1000)
+  await evalJs(`window.__byText('.segmented__item', ${JSON.stringify(label)}).click(); true`)
+  await sleep(800)
+  // 回到书架，采样点落在卡片下方的空白背景上，读到的就是 --bg
+  await evalJs(`location.hash = '#/shelf'; true`)
+  await sleep(900)
+}
+
+/* 采样点：书架页卡片下方的空白处，读到的是页面底色 */
+const SAMPLE_X = 195
+const SAMPLE_Y = 600
+
+await switchTheme('浅色')
+const lightPixel = await samplePixel(SAMPLE_X, SAMPLE_Y)
+const lightScheme = await evalJs(`getComputedStyle(document.documentElement).colorScheme`)
+console.log(`  浅色：像素 rgb(${lightPixel})  color-scheme = ${lightScheme}`)
+await shot('13-theme-light-autodark')
+if (lightPixel[0] < 200 || lightPixel[1] < 200) {
+  problems.push(`「浅色」被浏览器压暗了（实测 rgb(${lightPixel})，应当是接近白色）`)
+}
+if (!lightScheme.includes('light') || lightScheme.includes('dark')) {
+  problems.push(`浅色的 color-scheme 不对：${lightScheme}`)
+}
+
+await switchTheme('深色')
+const darkPixel = await samplePixel(SAMPLE_X, SAMPLE_Y)
+const darkScheme = await evalJs(`getComputedStyle(document.documentElement).colorScheme`)
+console.log(`  深色：像素 rgb(${darkPixel})  color-scheme = ${darkScheme}`)
+await shot('13-theme-dark-autodark')
+if (darkPixel[0] > 60 || darkPixel[1] > 60) {
+  problems.push(`「深色」不够深（实测 rgb(${darkPixel})，应当是接近黑色）`)
+}
+if (!darkScheme.includes('dark') || darkScheme.includes('light')) {
+  problems.push(`深色的 color-scheme 不对：${darkScheme}`)
+}
+
+const contrast = lightPixel[0] - darkPixel[0]
+console.log(`  两套主题的亮度差：${contrast}（越大差别越明显）`)
+if (contrast < 120) problems.push(`浅色和深色差别太小（亮度只差 ${contrast}）`)
+
+await send('Emulation.setAutoDarkModeOverride', { enabled: false })
+await switchTheme('跟随系统')
+
 console.log('\n===== 运行时错误 =====')
 if (consoleErrors.length === 0) console.log('  无')
 else consoleErrors.forEach((e) => console.log('  ' + e))

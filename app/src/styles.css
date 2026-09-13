@@ -3,6 +3,11 @@
    ============================================================ */
 
 :root {
+  /* ★ 安卓浏览器有「自动深色」机制：页面不声明 color-scheme 时，
+     浏览器会把浅色页面自己压暗，导致「浅色」和「深色」看起来一样。
+     这里明确声明，等于告诉浏览器「明暗我自己画，别插手」。 */
+  color-scheme: only light;
+
   --font-sans: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans CJK SC',
     'Microsoft YaHei', sans-serif;
   --font-serif: 'Songti SC', 'STSong', 'Noto Serif CJK SC', 'Source Han Serif SC', Georgia, serif;
@@ -30,6 +35,8 @@
 }
 
 [data-theme='dark'] {
+  color-scheme: only dark;
+
   --bg: #141412;
   --bg-elevated: #1d1d1a;
   --surface-2: #24231f;
