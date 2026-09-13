@@ -13,8 +13,10 @@
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 const PORT = 9333
@@ -64,6 +66,11 @@ const server = http.createServer((req, res) => {
 })
 await new Promise((resolve) => server.listen(WEB_PORT, '127.0.0.1', resolve))
 
+/* ★ 上一轮如果中途崩了，可能留下吃内存的 Chrome 占着 profile 和调试端口。
+   不清掉的话这一轮会连上旧实例、读到上一轮的数据，结论全是假的。 */
+spawnSync('pkill', ['-f', PROFILE], { stdio: 'ignore' })
+await sleep(800)
+
 fs.rmSync(PROFILE, { recursive: true, force: true })
 fs.rmSync(OUT, { recursive: true, force: true })
 fs.rmSync(DOWNLOADS, { recursive: true, force: true })
@@ -84,8 +91,6 @@ const chrome = spawn(
   { stdio: 'ignore' }
 )
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-
 const cleanup = () => {
   try {
     chrome.kill()
@@ -98,6 +103,18 @@ const cleanup = () => {
     /* 忽略 */
   }
 }
+
+/* 出错也要收尾，否则 Chrome 会留在后台 */
+process.on('uncaughtException', (error) => {
+  console.error('\n脚本出错：', error && error.message ? error.message : error)
+  cleanup()
+  process.exit(1)
+})
+process.on('unhandledRejection', (error) => {
+  console.error('\n脚本出错：', error && error.message ? error.message : error)
+  cleanup()
+  process.exit(1)
+})
 
 let ready = false
 for (let i = 0; i < 80; i++) {
@@ -384,6 +401,241 @@ const offline = JSON.parse(
 console.log('  ', offline)
 if (!offline.manifestName) problems.push('manifest 读取失败')
 if (!offline.swActive) problems.push('Service Worker 没有注册成功')
+
+console.log('【11】数据操作回归（跨卷移动 / 排序 / 删除）')
+
+const openDrawer = async () => {
+  await evalJs(`document.querySelector('[aria-label="目录"]').click(); true`)
+  await sleep(700)
+}
+const openChapterMenu = async () => {
+  await evalJs(`document.querySelector('[aria-label="本章操作"]').click(); true`)
+  await sleep(600)
+}
+const clickSheetItem = async (label) => {
+  await evalJs(
+    `window.__byText('.sheet__item span', ${JSON.stringify(label)}).closest('.sheet__item').click(); true`
+  )
+  await sleep(800)
+}
+const clickConfirm = async (label) => {
+  await evalJs(
+    `window.__byText('.modal .btn--danger', ${JSON.stringify(label)}).closest('button').click(); true`
+  )
+  await sleep(1100)
+}
+const readGroups = async () =>
+  JSON.parse(
+    await evalJs(`JSON.stringify([...document.querySelectorAll('.drawer .vol-header')].map((h) => ({
+      vol: h.querySelector('.vol-header__title').textContent,
+      chapters: [...(h.nextElementSibling ? h.nextElementSibling.querySelectorAll('.list__title') : [])].map((n) => n.textContent),
+    })))`)
+  )
+const volumeHeaderJs = (name) =>
+  `[...document.querySelectorAll('.drawer .vol-header')].find((x) => x.textContent.includes(${JSON.stringify(name)}))`
+
+/* 11.1 新建一卷 */
+await openDrawer()
+await evalJs(`document.querySelector('[aria-label="新建一卷"]').click(); true`)
+await sleep(600)
+await evalJs(`window.__setValue(document.querySelector('.modal .input'), '第二卷'); true`)
+await sleep(200)
+await evalJs(`window.__byText('.modal .btn--primary', '建好').click(); true`)
+await sleep(1100)
+await openDrawer()
+let groups = await readGroups()
+console.log('  卷：', groups.map((g) => g.vol))
+if (!groups.some((g) => g.vol === '第二卷')) problems.push('新建卷失败')
+
+/* 11.2 在第二卷里加一章，并改成独一无二的名字，免得和别的章重名看不出对错 */
+const vol1Before = (groups.find((g) => g.vol === '第一卷') || { chapters: [] }).chapters.length
+await evalJs(`(() => { const h = ${volumeHeaderJs('第二卷')}; h.querySelector('.mini').click(); return true })()`)
+await sleep(1300)
+await openChapterMenu()
+await clickSheetItem('重命名本章')
+await sleep(500)
+await evalJs(`window.__setValue(document.querySelector('.modal .input'), '第二卷的一章'); true`)
+await sleep(200)
+await evalJs(`window.__byText('.modal .btn--primary', '保存').click(); true`)
+await sleep(1000)
+await openDrawer()
+groups = await readGroups()
+console.log('  加章后：', JSON.stringify(groups))
+const vol2 = groups.find((g) => g.vol === '第二卷')
+if (!vol2 || vol2.chapters.length !== 1 || vol2.chapters[0] !== '第二卷的一章') {
+  problems.push('在指定卷里加章 / 改名失败')
+}
+
+/* 11.3 把这一章移到上一卷 */
+await openChapterMenu()
+await clickSheetItem('移到上一卷')
+await openDrawer()
+groups = await readGroups()
+console.log('  跨卷移动后：', JSON.stringify(groups))
+const vol1AfterMove = (groups.find((g) => g.vol === '第一卷') || { chapters: [] }).chapters
+const vol2AfterMove = (groups.find((g) => g.vol === '第二卷') || { chapters: [] }).chapters
+if (vol1AfterMove.length !== vol1Before + 1) problems.push('跨卷移动：目标卷没收到这一章')
+if (!vol1AfterMove.includes('第二卷的一章')) problems.push('跨卷移动：章没落到目标卷')
+if (vol2AfterMove.length !== 0) problems.push('跨卷移动：原卷没清空')
+
+/* 11.4 章上移 */
+const indexBeforeMoveUp = vol1AfterMove.indexOf('第二卷的一章')
+await evalJs(
+  `[...document.querySelectorAll('.drawer .list__title')].find((n) => n.textContent === '第二卷的一章').closest('.list__item').click(); true`
+)
+await sleep(1000)
+await openChapterMenu()
+await clickSheetItem('本章上移')
+await openDrawer()
+groups = await readGroups()
+const vol1Order = (groups.find((g) => g.vol === '第一卷') || { chapters: [] }).chapters
+const indexAfterMoveUp = vol1Order.indexOf('第二卷的一章')
+console.log('  上移：第', indexBeforeMoveUp, '位 → 第', indexAfterMoveUp, '位', JSON.stringify(vol1Order))
+if (indexAfterMoveUp !== indexBeforeMoveUp - 1) problems.push('章上移没有生效')
+
+/* 11.5 删章 */
+await evalJs(
+  `[...document.querySelectorAll('.drawer .list__title')].find((n) => n.textContent === '第二卷的一章').closest('.list__item').click(); true`
+)
+await sleep(1000)
+await openChapterMenu()
+await clickSheetItem('删除本章')
+await clickConfirm('确认删除')
+await openDrawer()
+groups = await readGroups()
+const vol1AfterDelete = (groups.find((g) => g.vol === '第一卷') || { chapters: [] }).chapters
+console.log('  删章后第一卷：', JSON.stringify(vol1AfterDelete))
+if (vol1AfterDelete.includes('第二卷的一章')) problems.push('删章没有生效')
+if (vol1AfterDelete.length !== vol1Before) problems.push('删章后章节数没有回到原来的数')
+
+/* 11.6 删卷 */
+await evalJs(`(() => { const h = ${volumeHeaderJs('第二卷')}; h.querySelector('[aria-label="本卷操作"]').click(); return true })()`)
+await sleep(600)
+await clickSheetItem('删除这一卷')
+await clickConfirm('确认删除')
+await openDrawer()
+groups = await readGroups()
+console.log('  删卷后：', groups.map((g) => g.vol))
+if (groups.some((g) => g.vol === '第二卷')) problems.push('删卷没有生效')
+await evalJs(`document.querySelector('[aria-label="关闭"]').click(); true`)
+await sleep(500)
+
+/* 11.7 设置持久化 */
+await evalJs(`location.hash = '#/settings'; true`)
+await sleep(1000)
+await evalJs(`(() => {
+  const el = document.querySelectorAll('.slider')[0]
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+  setter.call(el, '22')
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+  el.dispatchEvent(new Event('change', { bubbles: true }))
+  return true
+})()`)
+await sleep(800)
+await send('Page.navigate', { url: ORIGIN + '/' })
+await sleep(2600)
+await evalJs(HELPERS)
+const fontSize = await evalJs(
+  `getComputedStyle(document.documentElement).getPropertyValue('--editor-font-size').trim()`
+)
+console.log('  刷新后字号 =', fontSize)
+if (fontSize !== '22px') problems.push('设置没有持久化（字号）')
+
+console.log('【12】整库备份 → 清空 → 覆盖导入')
+
+/* 12.1 导出整库备份 */
+await evalJs(`location.hash = '#/settings'; true`)
+await sleep(1000)
+await evalJs(
+  `window.__byText('.list__title', '导出整库备份').closest('.list__item').click(); true`
+)
+await sleep(2600)
+const jsonFiles = fs.readdirSync(DOWNLOADS).filter((f) => f.endsWith('.json'))
+console.log('  备份文件：', jsonFiles)
+if (jsonFiles.length === 0) problems.push('整库备份没有下载成功')
+
+/* 12.2 清空所有作品 */
+await evalJs(
+  `window.__byText('.list__title', '清空所有作品').closest('.list__item').click(); true`
+)
+await sleep(700)
+await clickConfirm('我确定，清空')
+await evalJs(`location.hash = '#/shelf'; true`)
+await sleep(1200)
+const afterWipe = await evalJs(`document.querySelectorAll('.book-card').length`)
+console.log('  清空后书架作品数 =', afterWipe)
+if (afterWipe !== 0) problems.push('清空数据没有生效')
+
+/* 12.3 覆盖导入备份
+   无头 Chrome 弹不出原生文件选择框，所以只在测试侧把 input[type=file] 的 click 换掉，
+   直接塞一个 File 并派发 change —— App 自己的读取/解析/落库逻辑照常跑。 */
+if (jsonFiles.length > 0) {
+  const backupText = fs.readFileSync(path.join(DOWNLOADS, jsonFiles[0]), 'utf8')
+  await evalJs(`
+    window.__backupText = ${JSON.stringify(backupText)}
+    window.__stubError = null
+    if (!window.__origCreateElement) {
+      window.__origCreateElement = document.createElement.bind(document)
+      document.createElement = (tag) => {
+        const el = window.__origCreateElement(tag)
+        if (String(tag).toLowerCase() === 'input') {
+          const originalClick = el.click.bind(el)
+          el.click = () => {
+            if (el.type !== 'file') return originalClick()
+            try {
+              const file = new File([window.__backupText], 'backup.json', { type: 'application/json' })
+              const transfer = new DataTransfer()
+              transfer.items.add(file)
+              Object.defineProperty(el, 'files', { value: transfer.files, configurable: true })
+              setTimeout(() => el.dispatchEvent(new Event('change', { bubbles: true })), 30)
+            } catch (error) {
+              window.__stubError = String(error)
+            }
+            return undefined
+          }
+        }
+        return el
+      }
+    }
+    true
+  `)
+
+  await evalJs(`location.hash = '#/settings'; true`)
+  await sleep(1000)
+  await evalJs(`window.__byText('.list__title', '导入备份').closest('.list__item').click(); true`)
+  await sleep(700)
+  await clickSheetItem('覆盖导入（清空后导入）')
+  await sleep(1400)
+  const stubError = await evalJs(`window.__stubError`)
+  if (stubError) console.log('  测试桩报错：', stubError)
+  await clickConfirm('覆盖导入')
+  await sleep(1600)
+
+  await evalJs(`location.hash = '#/shelf'; true`)
+  await sleep(1400)
+  const restored = JSON.parse(
+    await evalJs(
+      `JSON.stringify({ books: document.querySelectorAll('.book-card').length, text: (document.querySelector('.book-card')||{}).textContent || '' })`
+    )
+  )
+  console.log('  导入后书架：', restored)
+  if (restored.books !== 1) problems.push('覆盖导入后作品没有恢复')
+  if (!restored.text.includes('长夜行舟')) problems.push('覆盖导入后书名不对')
+
+  /* 12.4 恢复后正文也要在 */
+  await evalJs(`document.querySelector('.book-card button').click(); true`)
+  await sleep(1500)
+  await openDrawer()
+  await evalJs(
+    `[...document.querySelectorAll('.drawer .list__title')].find(n => n.textContent.includes('第一章')).closest('.list__item').click(); true`
+  )
+  await sleep(1000)
+  const restoredText = await evalJs(`document.querySelector('.editor__area').value`)
+  console.log('  恢复后正文长度', restoredText.length)
+  if (!restoredText.includes('雨正下得没有道理')) problems.push('覆盖导入后正文丢失')
+  await check('写作页-恢复后')
+  await shot('12-after-restore')
+}
 
 console.log('\n===== 运行时错误 =====')
 if (consoleErrors.length === 0) console.log('  无')
