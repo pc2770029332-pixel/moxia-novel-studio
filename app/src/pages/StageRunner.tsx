@@ -26,6 +26,7 @@ import {
   buildDetailMessages,
   buildOutlineMessages,
   DETAIL_BATCH,
+  outlineMissingSections,
   parseDetailOutput,
 } from '../lib/prompts'
 import { navigate } from '../lib/router'
@@ -319,6 +320,8 @@ function OutlineRunner({ bookId }: { bookId: string }) {
   const showing = phase === 'running' ? live : draft
   const editable = phase !== 'running'
   const dirty = phase === 'idle' && Boolean(saved) && draft.trim() !== saved
+  /* 跑完了但模型漏段：这里提示一句，别让领导自己肉眼比对 */
+  const missingSections = phase === 'review' ? outlineMissingSections(showing) : []
 
   return (
     <div className="app">
@@ -357,6 +360,15 @@ function OutlineRunner({ bookId }: { bookId: string }) {
               大纲已经收下了 · {countChars(saved)} 字
               {dirty ? ' · 改动还没保存' : ''}
             </span>
+          </div>
+        ) : null}
+
+        {missingSections.length > 0 ? (
+          <div className="ai-error ai-error--soft">
+            <div className="ai-error__title">AI 少写了几段</div>
+            <div className="ai-error__body">
+              没找到：{missingSections.join('、')}。可以直接在上面补上，也可以点下面的按钮让 AI 接着写。
+            </div>
           </div>
         ) : null}
 
@@ -458,7 +470,7 @@ interface ChapterDraft {
 
 function DetailRunner({ bookId }: { bookId: string }) {
   const ai = useAiConfig()
-  const { book, project, plans, ready, reload, setProject } = useStageData(bookId)
+  const { book, project, cards, plans, ready, reload, setProject } = useStageData(bookId)
   const paint = useThrottledPaint()
 
   const [phase, setPhase] = useState<Phase>('idle')
@@ -482,13 +494,14 @@ function DetailRunner({ bookId }: { bookId: string }) {
       project
         ? buildDetailMessages({
             project,
+            cards,
             plans,
             fromChapter,
             count: DETAIL_BATCH,
             volumeNo: (project.volumePlanFor || 0) + 1,
           })
         : [],
-    [project, plans, fromChapter]
+    [project, cards, plans, fromChapter]
   )
 
   /* 上次跑到一半的，接着来 */

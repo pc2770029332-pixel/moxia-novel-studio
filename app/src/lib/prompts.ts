@@ -70,14 +70,53 @@ export function recentPlansBlock(plans: ChapterPlan[], uptoChapter: number, keep
   return text
 }
 
+/** 当前这一卷的规划，回喂给后面的批次，保证一卷之内不跑偏 */
+export function volumePlanBlock(project: ProjectState, fromChapter: number): string {
+  const plan = project.volumePlan.trim()
+  if (!plan) {
+    return `【本卷规划】
+（还没有。如果第 ${fromChapter} 章开了新卷，就由你来定这一卷的规划）
+`
+  }
+  const no = project.volumePlanFor > 0 ? `第 ${project.volumePlanFor} 卷` : '当前这一卷'
+  return `【本卷规划】（${no}，之前定下的，必须遵守）
+${plan}
+
+注意：如果第 ${fromChapter} 章开了新卷，上面这份是上一卷的规划，请忽略它，改写出新一卷的「本卷规划」。
+`
+}
+
 /* ------------------------------------------------------------ 全书大纲 */
+
+/** 大纲必须有的七段，顺序固定。提示词和「缺段检查」共用这一份，改这里两边一起变。 */
+export const OUTLINE_SECTIONS = [
+  '一、核心设定',
+  '二、主要人物',
+  '三、主要场景',
+  '四、分卷结构',
+  '五、主线节点',
+  '六、结局',
+  '七、伏笔与回收',
+] as const
+
+/** 分卷提示：按任务书里填的总章数算出「大约几卷」，别写死每卷 20 章 */
+function volumeHint(brief: ProjectBrief): string {
+  const total = brief.totalChapters
+  if (total > 0) {
+    const volumes = Math.max(1, Math.round(total / 20))
+    const per = Math.ceil(total / volumes)
+    return `全书共 ${total} 章，按每卷约 ${per} 章的篇幅分 ${volumes} 卷。`
+  }
+  return '全书总章数还没定：请你先定一个合理的长篇总量（建议 80~200 章），再按每卷 15~25 章分卷。'
+}
 
 const OUTLINE_SYSTEM = `你是一位资深的中文小说策划编辑，擅长把一句创意扩成结构扎实、能直接落地的长篇大纲。
 
 铁律：
 1. 具体。禁止「经历了一系列事件」「人物逐渐成长」这类空话，每一句都要能被下游直接写出来。
 2. 人物必须写清结局，不许含糊，不许「开放式结局」。
-3. 严格按用户要求的标题分段输出，标题原样照抄。不要写开场白（如「好的」「以下是」），不要解释你的思路，不要在结尾加总结。`
+3. 用户手填的人物与设定是硬约束，只能补充、不能推翻。
+4. 严格按用户要求的标题分段输出，标题原样照抄，七段一段都不能少。不要写开场白（如「好的」「以下是」），不要解释你的思路，不要在结尾加总结。`
 
 export function buildOutlineMessages(project: ProjectState, cards: Card[]): ChatMessage[] {
   const user = `请为下面这本书写一份全书大纲。
@@ -94,24 +133,58 @@ ${cardsBlock(cards)}
 6~8 个人。每人一段，格式：
 - 姓名（身份）：想要什么 / 最大弱点 / 最终命运（写清结局）
 
-## 三、分卷结构
-按篇幅分成若干卷，每卷约 20 章。每卷一段，格式：
+## 三、主要场景
+3~5 个贯穿全书的地点或舞台。每个一段，格式：
+- 场景名（主要出现在第 X 章 ~ 第 Y 章）：是什么地方 / 在这里发生过什么关键事件 / 为什么非它不可
+
+## 四、分卷结构
+${volumeHint(project.brief)}
+每卷一段，格式：
 - 第 N 卷 卷名（第 X 章 ~ 第 Y 章）：这一卷的核心事件，3~5 句 → 卷末转折 / 钩子
 
-## 四、主线节点
+## 五、主线节点
 按时间顺序列 10~15 个关键转折，每条一行，标出大致章号：
 - 第 X 章：发生了什么，导致什么变化
 
-## 五、结局
+## 六、结局
 主角最后得到了什么、失去了什么。最后一幕是什么画面。
 
-## 六、伏笔与回收
+## 七、伏笔与回收
 5~8 条，每条一行：埋在第 X 章（是什么）→ 第 Y 章回收（怎么收）`
 
   return [
     { role: 'system', content: OUTLINE_SYSTEM },
     { role: 'user', content: user },
   ]
+}
+
+/** 把一行文本规整成「段落名」：去掉 #、粗体、序号、结尾的冒号 */
+function outlineKey(raw: string): string {
+  return raw
+    .replace(/^#{1,6}\s*/, '')
+    .replace(/\*\*/g, '')
+    .replace(/^[一二三四五六七八九十]+\s*[、.．]\s*/, '')
+    .replace(/[:：\s]+$/, '')
+    .trim()
+}
+
+/**
+ * 大纲里缺了哪几段。
+ *
+ * 模型偶尔会漏写一段（最常见是「七、伏笔与回收」）。与其让领导自己肉眼比对，
+ * 不如跑完就提示一句。只认「整行就是标题」的行，免得把正文里的「结局就是……」认成标题。
+ */
+export function outlineMissingSections(text: string): string[] {
+  const found = new Set<string>()
+  for (const raw of text.split('\n')) {
+    const line = raw.trim()
+    if (!line || line.length > 60) continue
+    const key = outlineKey(line)
+    for (const section of OUTLINE_SECTIONS) {
+      if (key === outlineKey(section)) found.add(section)
+    }
+  }
+  return OUTLINE_SECTIONS.filter((section) => !found.has(section))
 }
 
 /* ------------------------------------------------- 本卷规划 + N 章细纲（合并） */
@@ -121,16 +194,18 @@ const DETAIL_SYSTEM = `你是一位擅长写分集细纲的编剧。你写的细
 铁律：
 1. 细到能拍。时间地点、出场人物、发生什么、说了什么、情绪怎么走，都要写出来。
 2. 禁止「两人发生冲突」「气氛变得紧张」这种没有信息量的概括，要写出具体是什么冲突。
-3. 严格按用户要求的标记输出，标题原样照抄。不要写开场白，不要解释，不要在结尾加总结。`
+3. 人物卡里写死的设定（姓名、身份、性格、关系、习惯）一律不许改；本卷规划里定下的事件必须发生。
+4. 严格按用户要求的标记输出，标题原样照抄。不要写开场白，不要解释，不要在结尾加总结。`
 
 export function buildDetailMessages(options: {
   project: ProjectState
+  cards: Card[]
   plans: ChapterPlan[]
   fromChapter: number
   count: number
   volumeNo: number
 }): ChatMessage[] {
-  const { project, plans, fromChapter, count, volumeNo } = options
+  const { project, cards, plans, fromChapter, count, volumeNo } = options
   const last = fromChapter + count - 1
 
   const chapterTitles = Array.from({ length: count }, (_, index) => {
@@ -148,9 +223,11 @@ export function buildDetailMessages(options: {
   const user = `请为下面这本书写第 ${fromChapter} 章到第 ${last} 章的细纲。
 
 ${briefBlock(project.brief)}
+${cardsBlock(cards)}
 【全书大纲】
 ${project.outline.trim() || '（还没写，请你先按任务书自行推断主线，再写细纲）'}
 
+${volumePlanBlock(project, fromChapter)}
 ${recentPlansBlock(plans, fromChapter)}
 【要写的内容】
 现在写第 ${fromChapter} 章到第 ${last} 章，一共 ${count} 章。

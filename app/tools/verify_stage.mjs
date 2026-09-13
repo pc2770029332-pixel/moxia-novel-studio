@@ -4,13 +4,14 @@
  * 起 vite 开发服务器，在真实浏览器里注入一个假网关，然后把「全书大纲」和
  * 「章节细纲」这两环从点按钮到落库**完整跑一遍**：
  *
- *   1. 提示词装配 —— 送出去的请求体里必须带任务书的信息、必须带大纲、必须带前几章细纲
+ *   1. 提示词装配 —— 送出去的请求体里必须带任务书、大纲、人物卡、本卷规划、前几章细纲
  *   2. 流式接收 —— 正在写的时候界面上要能看见字一个个冒出来
  *   3. 大纲收下 —— project.outline 要真的存下来
  *   4. 细纲解析 —— 本卷规划要单独拆出来，3 章细纲要各自对上号
  *   5. 细纲收下 —— plans 里要真的多出 3 条，且下一批自动变成第 4–6 章
  *   6. 断线续跑 —— 跑到一半停下，已写的部分不能丢，接着跑要把半截内容带给模型
  *   7. 报错人话 —— 网关返回 401 时，界面上要写「密钥不对」而不是一串英文
+ *   8. 缺段提示 —— 大纲漏写一段时要指出来，而且不能污染已收下的那份
  *
  * 全程不碰真实网关，不花额度。
  */
@@ -358,6 +359,8 @@ const setup = JSON.parse(
       defaultModel: 'mock-model',
       timeout: 30,
     })
+    /* 手填一张人物卡：细纲环节必须把它喂给模型，否则人物容易前后矛盾 */
+    await store.createCard(book.id, 'character', '林砚', '左撇子，不吃辣')
     return JSON.stringify({ bookId: book.id })
   })()`)
 )
@@ -374,19 +377,23 @@ const OUTLINE_REPLY = `## 一、核心设定
 - 老周（调度主管）：想要安稳退休 / 最大弱点是护短 / 最终命运：替林砚挡下最后一击，自己被开除。
 - 苏念（话术员）：想要钱救母亲 / 最大弱点是心软 / 最终命运：成为第一个站出来的证人。
 
-## 三、分卷结构
+## 三、主要场景
+- 茶水间（第 1 章 ~ 第 8 章）：公司里唯一没有摄像头的地方，林砚所有关键偷听都发生在这里。
+- 地下停车场（第 3 章 ~ 第 12 章）：老周和林砚摊牌的固定地点，全书三次反转都在这里。
+
+## 四、分卷结构
 - 第一卷 暗流（第 1 章 ~ 第 6 章）：林砚入职，发现业务真相，开始偷偷记录。卷末他发现直属上司是当年案子的关键人物。
 - 第二卷 反噬（第 7 章 ~ 第 12 章）：证据链一点点补全，公司开始反击。卷末他把材料交出去。
 
-## 四、主线节点
+## 五、主线节点
 - 第 1 章：林砚入职，被高薪留住。
 - 第 3 章：他第一次听见话术培训。
 - 第 6 章：发现上司的身份。
 
-## 五、结局
+## 六、结局
 林砚交出了证据，公司被查。他失去了工作，离开这座城市，但第一次觉得自己站直了。
 
-## 六、伏笔与回收
+## 七、伏笔与回收
 - 第 2 章埋（茶水间那通电话）→ 第 6 章回收（电话那头是上司）。
 - 第 4 章埋（苏念的母亲）→ 第 11 章回收（她因此站出来）。`
 
@@ -560,7 +567,7 @@ if (!blocks.accept.includes('收下这 3 章')) problems.push('「收下」按�
 await checkOverflow('细纲页-跑完')
 await shot('07-detail-blocks')
 
-/* 请求里应当带上全书大纲和「一次 3 章」的指令 */
+/* 请求里应当带上全书大纲、人物卡、以及「一次 3 章」的指令 */
 const detailCall = JSON.parse(
   await evalJs(`(() => {
     const call = window.__mock.calls[window.__mock.calls.length - 1]
@@ -569,12 +576,16 @@ const detailCall = JSON.parse(
       hasOutline: all.includes('核心设定'),
       asksThree: all.includes('第 1 章到第 3 章'),
       hasVolumeHint: all.includes('本卷规划'),
+      hasCard: all.includes('左撇子'),
+      noVolumePlanYet: all.includes('就由你来定这一卷的规划'),
     })
   })()`)
 )
 console.log('  请求：', JSON.stringify(detailCall))
 if (!detailCall.hasOutline) problems.push('细纲的提示词里没带上全书大纲')
 if (!detailCall.asksThree) problems.push('细纲的提示词没说清要写哪三章')
+if (!detailCall.hasCard) problems.push('细纲的提示词里没带手填的人物卡')
+if (!detailCall.noVolumePlanYet) problems.push('还没定本卷规划时，提示词没有告诉模型这一批由它来定')
 
 /* 改一块内容，验证「收下」保存的是改过的版本 */
 await evalJs(`(() => {
@@ -641,6 +652,25 @@ await evalJs(`document.querySelector('.bottom-bar .btn--primary').click(); true`
 await waitFor('.ai-bar--live')
 await waitForText('.ai-bar--live', '已收到', 15000)
 await sleep(900)
+
+/* 第 4–6 章这一批：应当把刚收下的本卷规划回喂进去，人物卡也要在 */
+const secondCall = JSON.parse(
+  await evalJs(`(() => {
+    const call = window.__mock.calls[window.__mock.calls.length - 1]
+    const all = (call.body.messages || []).map((m) => m.content).join('\\n')
+    return JSON.stringify({
+      asks: all.includes('第 4 章到第 6 章'),
+      hasVolumePlan: all.includes('第 1 章缓，第 2 章紧，第 3 章收'),
+      hasCard: all.includes('左撇子'),
+      hasRecentPlans: all.includes('第 3 章 细纲'),
+    })
+  })()`)
+)
+console.log('  第 4–6 章请求：', JSON.stringify(secondCall))
+if (!secondCall.asks) problems.push('第二批细纲的提示词没说清要写第 4–6 章')
+if (!secondCall.hasVolumePlan) problems.push('第二批细纲没有把已定下的本卷规划回喂进去')
+if (!secondCall.hasCard) problems.push('第二批细纲的提示词里没带人物卡')
+if (!secondCall.hasRecentPlans) problems.push('第二批细纲的提示词里没带前面几章的细纲')
 
 const partial = JSON.parse(
   await evalJs(`JSON.stringify({
@@ -778,6 +808,47 @@ await clickBottom('重跑')
 await waitForText('.ai-error__body', '连不上网关', 25000)
 console.log('  断网文案：', await evalJs(`(document.querySelector('.ai-error__body') || {}).textContent || ''`))
 await shot('12-detail-network-error')
+
+/* ---------------------------------------------------------- 大纲缺段提示 */
+
+console.log('\n【6】大纲漏写一段时要提示')
+
+/* 故意砍掉最后一段「七、伏笔与回收」，看界面会不会点出来 */
+const TRUNCATED_OUTLINE = OUTLINE_REPLY.replace(/## 七、伏笔与回收[\s\S]*$/, '').trim()
+
+await evalJs(`(() => {
+  window.__mock.mode = 'sse'
+  window.__mock.stallAfter = -1
+  window.__mock.reply = ${JSON.stringify(TRUNCATED_OUTLINE)}
+  return true
+})()`)
+await evalJs(`location.hash = '#/stage/${bookId}/outline'; true`)
+await waitFor('.stage-head')
+await waitForText('.bottom-bar .btn', '重新生成', 10000)
+await clickBottom('重新生成')
+await waitForText('.bottom-bar .btn', '收下这份大纲', 30000)
+
+const partialOutline = JSON.parse(
+  await evalJs(`JSON.stringify({
+    warn: (document.querySelector('.ai-error--soft') || {}).textContent || '',
+    draft: (document.querySelector('.ai-output') || {}).value || '',
+  })`)
+)
+console.log('  缺段提示：', JSON.stringify(partialOutline.warn))
+if (!partialOutline.draft.includes('核心设定')) problems.push('重跑没跑出内容')
+if (partialOutline.draft.includes('伏笔与回收')) problems.push('假网关没把最后一段砍掉，这条检查无效')
+if (!partialOutline.warn.includes('七、伏笔与回收')) problems.push('大纲漏写一段时没有提示缺了哪段')
+await checkOverflow('大纲页-缺段')
+await shot('13-outline-missing-section')
+
+/* 这次重跑没有点「收下」，已经收下的那份不能被污染 */
+const stillSaved = await evalJs(`(async () => {
+  const store = await import('/src/lib/store.ts')
+  const project = await store.getProject(${JSON.stringify(bookId)})
+  return project.outline.includes('伏笔与回收')
+})()`)
+console.log('  已收下的大纲没被这次重跑污染 =', stillSaved)
+if (!stillSaved) problems.push('重跑把已经收下的大纲污染了')
 
 /* ---------------------------------------------------------- 收尾 */
 

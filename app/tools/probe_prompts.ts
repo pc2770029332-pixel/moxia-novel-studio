@@ -1,4 +1,13 @@
-import { parseDetailOutput, detailUsable } from '../src/lib/prompts'
+import {
+  buildDetailMessages,
+  buildOutlineMessages,
+  detailUsable,
+  outlineMissingSections,
+  OUTLINE_SECTIONS,
+  parseDetailOutput,
+  volumePlanBlock,
+} from '../src/lib/prompts'
+import { DEFAULT_PROJECT, type Card, type ProjectState } from '../src/lib/types'
 
 const cases: { name: string; text: string; from: number; count: number; expect: string }[] = [
   {
@@ -162,5 +171,107 @@ if (!dupOk) bad += 1
 const empty = parseDetailOutput('模型什么都没输出', 1, 3)
 console.log(`${!detailUsable(empty) ? '✓' : '✗'} 空输出判定为不可用`)
 
-console.log(bad === 0 ? '\n解析器全部通过' : `\n解析器有 ${bad} 处不对`)
+/* ============================================================
+   提示词装配（v0.3.4 补的五处）
+   ============================================================ */
+
+const expect = (name: string, ok: boolean, detail = '') => {
+  if (!ok) bad += 1
+  console.log(`${ok ? '✓' : '✗'} ${name}${ok || !detail ? '' : `\n    ${detail}`}`)
+}
+
+const book = (over: Partial<ProjectState> = {}): ProjectState => ({
+  ...DEFAULT_PROJECT,
+  bookId: 'b1',
+  ...over,
+})
+
+const briefWith = (totalChapters: number) => ({ ...DEFAULT_PROJECT.brief, totalChapters })
+
+const userTextOf = (messages: { role: string; content: string }[]) =>
+  messages.map((m) => m.content).join('\n')
+
+console.log('\n【大纲：七段齐全检查】')
+const fullOutline = OUTLINE_SECTIONS.map((s) => `## ${s}\n内容。`).join('\n\n')
+expect('七段齐全时不报缺', outlineMissingSections(fullOutline).length === 0)
+
+const missingTail = OUTLINE_SECTIONS.filter((s) => s !== '七、伏笔与回收')
+  .map((s) => `## ${s}\n内容。`)
+  .join('\n\n')
+expect(
+  '缺「七、伏笔与回收」时点出来',
+  outlineMissingSections(missingTail).join() === '七、伏笔与回收',
+  JSON.stringify(outlineMissingSections(missingTail))
+)
+
+const bareOutline = OUTLINE_SECTIONS.map((s) => `${s}\n内容。`).join('\n\n')
+expect('裸标题（没有 #）也认', outlineMissingSections(bareOutline).length === 0)
+
+const dottedOutline = OUTLINE_SECTIONS.map((s) => `**${s.replace('、', '. ')}**\n内容。`).join('\n\n')
+expect('粗体 + 顿号写成点号也认', outlineMissingSections(dottedOutline).length === 0)
+
+/* 正文里以「结局」开头的一整句，不能被当成标题，否则会误判成「这一段有了」 */
+const tricky = OUTLINE_SECTIONS.filter((s) => s !== '六、结局')
+  .map((s) => `## ${s}\n内容。`)
+  .join('\n\n')
+const trickyPlus = `${tricky}\n\n结局就是主角最后离开了这座城市，他什么都没带走，但第一次觉得自己站直了。`
+expect(
+  '正文里的「结局就是……」不算标题',
+  outlineMissingSections(trickyPlus).join() === '六、结局',
+  JSON.stringify(outlineMissingSections(trickyPlus))
+)
+
+console.log('\n【大纲提示词】')
+const outlinePrompt = userTextOf(buildOutlineMessages(book({ brief: briefWith(120) }), []))
+expect('七段标题都写进了提示词', OUTLINE_SECTIONS.every((s) => outlinePrompt.includes(`## ${s}`)))
+expect('系统提示词里要求七段一段都不能少', outlinePrompt.includes('七段一段都不能少'))
+expect(
+  '总章数 120 时按总章数算卷数',
+  outlinePrompt.includes('全书共 120 章') && outlinePrompt.includes('分 6 卷')
+)
+const noCountPrompt = userTextOf(buildOutlineMessages(book({ brief: briefWith(0) }), []))
+expect('没填总章数时不写死卷数', noCountPrompt.includes('总章数还没定'))
+expect('没填总章数时也不硬编「每卷 20 章」', !noCountPrompt.includes('每卷约 20 章'))
+
+console.log('\n【细纲提示词：人物卡 + 本卷规划】')
+const cards: Card[] = [
+  { id: 'c1', bookId: 'b1', kind: 'character', title: '林砚', body: '左撇子，不吃辣', order: 0, updatedAt: 0 },
+]
+const detailNoPlan = userTextOf(
+  buildDetailMessages({
+    project: book({ brief: briefWith(120) }),
+    cards,
+    plans: [],
+    fromChapter: 1,
+    count: 3,
+    volumeNo: 1,
+  })
+)
+expect('人物卡进了细纲提示词', detailNoPlan.includes('林砚') && detailNoPlan.includes('不吃辣'))
+expect('还没本卷规划时明说「还没有」', detailNoPlan.includes('还没有'))
+
+const detailWithPlan = userTextOf(
+  buildDetailMessages({
+    project: book({
+      brief: briefWith(120),
+      volumePlan: '- 卷名：暗流\n- 卷末钩子：老周把名单推到他面前',
+      volumePlanFor: 1,
+    }),
+    cards,
+    plans: [],
+    fromChapter: 4,
+    count: 3,
+    volumeNo: 1,
+  })
+)
+expect('本卷规划进了细纲提示词', detailWithPlan.includes('老周把名单推到他面前'))
+expect('本卷规划标了是第几卷', detailWithPlan.includes('第 1 卷'))
+expect('开新卷时会提示忽略上一卷的规划', detailWithPlan.includes('请忽略它'))
+
+expect(
+  'volumePlanBlock 空的时候只给一句提示',
+  volumePlanBlock(book(), 7).includes('第 7 章') && volumePlanBlock(book(), 7).includes('还没有')
+)
+
+console.log(bad === 0 ? '\n全部通过' : `\n有 ${bad} 处不对`)
 process.exit(bad === 0 ? 0 : 1)
