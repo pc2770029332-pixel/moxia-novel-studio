@@ -1,7 +1,7 @@
 {
   "name": "moxia",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "墨匣 · 手机上的小说创作台",
   "type": "module",
   "scripts": {
@@ -10,6 +10,7 @@
     "preview": "vite preview --host 127.0.0.1 --port 5200 --strictPort",
     "typecheck": "tsc --noEmit",
     "verify": "node tools/verify_mobile.mjs",
+    "verify:ai": "node tools/verify_ai.mjs",
     "pack": "vite build && rm -rf ../site && cp -R dist ../site"
   },
   "dependencies": {

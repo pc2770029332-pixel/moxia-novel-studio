@@ -2,8 +2,8 @@
 
 一个装在安卓手机上、像 App 一样使用的小说创作工作台。稿子存在手机本地，断网也能写。
 
-> 当前状态：**第一版（地基版）已完成并通过手机视口验收（13 项全绿）**
-> 最新存档：`v0.2.2-20260913`
+> 当前状态：**第二版施工中 —— 第 1 步「AI 底座」已完成**
+> 最新存档：`v0.3.1-ai-base-20260913`
 
 ---
 
@@ -46,6 +46,7 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
 /usr/local/bin/npm run build            # 出生产版本到 app/dist/
 /usr/local/bin/npm run typecheck        # 类型检查
 /usr/local/bin/npm run verify           # 手机视口自动验收（见下）
+/usr/local/bin/npm run verify:ai        # AI 底座验收（注入假网关，不花额度）
 ```
 
 ### 自动验收（改完代码一定要跑）
@@ -95,11 +96,16 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
     │   │   ├── theme.ts           # 明暗主题 + color-scheme（防安卓自动反色）
     │   │   ├── text.ts            # 字数、时间、Markdown 生成、下载
     │   │   ├── exportBook.ts      # 导出与备份
+    │   │   ├── ai.ts              # AI 调用客户端（流式、续写、人话报错）
+    │   │   ├── aiConfig.ts        # AI 配置（网关/密钥/各角色模型）
+    │   │   ├── jobs.ts            # AI 作业存取（断线续跑靠它）
+    │   │   ├── runner.ts          # 跑作业：边收边存、断了接着写、自动重试
     │   │   └── toast.ts
     │   └── pages/                 # 书架 / 写作 / 设定 / 设置
     └── tools/
         ├── make_icons.py          # 生成主屏图标（纯标准库）
-        └── verify_mobile.mjs      # 手机视口自动验收
+        ├── verify_mobile.mjs      # 手机视口自动验收
+        └── verify_ai.mjs          # AI 底座验收（注入假网关，不碰真实接口）
 ```
 
 ---

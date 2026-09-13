@@ -690,6 +690,14 @@ textarea {
   text-align: center;
 }
 
+/* 选项多的时候（比如从网关拉回来几十个模型）只让中间这块滚动 */
+.sheet__scroll {
+  max-height: 58vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
 .sheet__item {
   display: flex;
   align-items: center;

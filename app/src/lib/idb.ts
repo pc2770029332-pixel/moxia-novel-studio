@@ -2,10 +2,10 @@
  * 极简 IndexedDB 封装。不引第三方库，只暴露项目真正用到的那几个动作。
  */
 
-export type StoreName = 'books' | 'volumes' | 'chapters' | 'cards' | 'meta'
+export type StoreName = 'books' | 'volumes' | 'chapters' | 'cards' | 'jobs' | 'meta'
 
 const DB_NAME = 'moxia-db'
-const DB_VERSION = 1
+const DB_VERSION = 2
 
 let dbPromise: Promise<IDBDatabase> | null = null
 
@@ -24,6 +24,10 @@ function upgrade(db: IDBDatabase): void {
   }
   if (!db.objectStoreNames.contains('cards')) {
     const store = db.createObjectStore('cards', { keyPath: 'id' })
+    store.createIndex('bookId', 'bookId')
+  }
+  if (!db.objectStoreNames.contains('jobs')) {
+    const store = db.createObjectStore('jobs', { keyPath: 'id' })
     store.createIndex('bookId', 'bookId')
   }
   if (!db.objectStoreNames.contains('meta')) {

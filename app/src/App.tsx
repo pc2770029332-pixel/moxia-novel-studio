@@ -5,6 +5,7 @@ import { Bible } from './pages/Bible'
 import { Settings } from './pages/Settings'
 import { useRoute } from './lib/router'
 import { applySettingsToDocument, initSettings, useSettings } from './lib/settings'
+import { initAiConfig } from './lib/aiConfig'
 import { registerToast } from './lib/toast'
 
 export default function App() {
@@ -14,6 +15,7 @@ export default function App() {
 
   useEffect(() => {
     void initSettings()
+    void initAiConfig()
   }, [])
 
   useEffect(() => {

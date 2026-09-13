@@ -1,6 +1,6 @@
 import * as idb from './idb'
 import { countChars } from './text'
-import type { AppSettings, Book, Card, CardKind, Chapter, Volume } from './types'
+import type { AiJob, AppSettings, Book, Card, CardKind, Chapter, Volume } from './types'
 import { DEFAULT_SETTINGS } from './types'
 
 export function uid(): string {
@@ -76,10 +76,11 @@ export async function updateBookInfo(
 }
 
 export async function deleteBook(id: string): Promise<void> {
-  const [volumes, chapters, cards] = await Promise.all([
+  const [volumes, chapters, cards, jobs] = await Promise.all([
     idb.getAllBy<Volume>('volumes', 'bookId', id),
     idb.getAllBy<Chapter>('chapters', 'bookId', id),
     idb.getAllBy<Card>('cards', 'bookId', id),
+    idb.getAllBy<AiJob>('jobs', 'bookId', id),
   ])
   await idb.delMany(
     'volumes',
@@ -92,6 +93,10 @@ export async function deleteBook(id: string): Promise<void> {
   await idb.delMany(
     'cards',
     cards.map((c) => c.id)
+  )
+  await idb.delMany(
+    'jobs',
+    jobs.map((j) => j.id)
   )
   await idb.delOne('books', id)
 }

@@ -63,24 +63,26 @@ export function Sheet({
     <div className="backdrop" onClick={onClose}>
       <div className="sheet" onClick={(event) => event.stopPropagation()}>
         {title ? <div className="sheet__title">{title}</div> : null}
-        {items.map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            className={
-              'sheet__item' +
-              (item.danger ? ' sheet__item--danger' : '') +
-              (item.accent ? ' sheet__item--accent' : '')
-            }
-            onClick={() => {
-              onClose()
-              item.onClick()
-            }}
-          >
-            {item.icon}
-            <span>{item.label}</span>
-          </button>
-        ))}
+        <div className="sheet__scroll">
+          {items.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className={
+                'sheet__item' +
+                (item.danger ? ' sheet__item--danger' : '') +
+                (item.accent ? ' sheet__item--accent' : '')
+              }
+              onClick={() => {
+                onClose()
+                item.onClick()
+              }}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
         <button type="button" className="sheet__cancel" onClick={onClose}>
           取消
         </button>

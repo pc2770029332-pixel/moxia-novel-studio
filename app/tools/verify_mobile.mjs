@@ -523,8 +523,15 @@ await sleep(500)
 /* 11.7 设置持久化 */
 await evalJs(`location.hash = '#/settings'; true`)
 await sleep(1000)
+/* 按标签文字找「字号」那个滑块，不要用「第几个」——页面结构一变就指错 */
 await evalJs(`(() => {
-  const el = document.querySelectorAll('.slider')[0]
+  const row = [...document.querySelectorAll('.row')].find((node) => {
+    const label = node.querySelector('.row__label')
+    return label && label.textContent.includes('字号')
+  })
+  if (!row) throw new Error('找不到「字号」这一行')
+  const el = row.querySelector('.slider')
+  if (!el) throw new Error('「字号」那一行里没有滑块')
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
   setter.call(el, '22')
   el.dispatchEvent(new Event('input', { bubbles: true }))
@@ -540,6 +547,28 @@ const fontSize = await evalJs(
 )
 console.log('  刷新后字号 =', fontSize)
 if (fontSize !== '22px') problems.push('设置没有持久化（字号）')
+
+/* 11.8 AI 配置界面在不在 */
+await evalJs(`location.hash = '#/settings'; true`)
+await sleep(1000)
+const aiUi = await evalJs(`(() => {
+  const text = document.body.innerText
+  const labels = [...document.querySelectorAll('.row__label')].map((n) => n.textContent.trim())
+  const passwords = [...document.querySelectorAll('.input')].filter((n) => n.type === 'password')
+  return {
+    gateway: labels.includes('网关地址'),
+    key: labels.includes('密钥') && passwords.length >= 1,
+    model: labels.includes('默认模型'),
+    roles: ['大纲师', '规划师', '细纲师', '主笔', '润色师', '记忆官'].filter((r) => text.includes(r)).length,
+    test: text.includes('测试连接'),
+    advanced: text.includes('AI 高级设置'),
+  }
+})()`)
+console.log('  AI 配置界面：', JSON.stringify(aiUi))
+if (!aiUi.gateway || !aiUi.key || !aiUi.model) problems.push('设置页缺少 AI 配置项')
+if (aiUi.roles !== 6) problems.push('六个角色的模型配置不齐')
+if (!aiUi.test) problems.push('缺少「测试连接」按钮')
+if (!aiUi.advanced) problems.push('缺少 AI 高级设置')
 
 console.log('【12】整库备份 → 清空 → 覆盖导入')
 

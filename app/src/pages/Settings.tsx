@@ -6,19 +6,33 @@ import { updateSettings, useSettings } from '../lib/settings'
 import { describeError, downloadBackupFile, pickBackupFile } from '../lib/exportBook'
 import { goBack } from '../lib/router'
 import { toast } from '../lib/toast'
+import { describeAiError, listModels, testConnection } from '../lib/ai'
+import { setRoleModel, updateAiConfig, useAiConfig } from '../lib/aiConfig'
+import { AI_ROLES, type AiRole } from '../lib/types'
 
-const APP_VERSION = '0.2.0'
+const APP_VERSION = '0.3.0'
 
 const PREVIEW_TEXT =
   '他推开那扇门的时候，外面的雨正下得没有道理。屋里没有开灯，只有炉火在墙角慢慢地烧。'
 
+/** 选模型的弹层目标：默认模型，或者某个角色 */
+type PickTarget = 'default' | AiRole
+
 export function Settings() {
   const settings = useSettings()
+  const ai = useAiConfig()
   const [usage, setUsage] = useState('…')
   const [importSheet, setImportSheet] = useState(false)
   const [pendingReplace, setPendingReplace] = useState<string | null>(null)
   const [confirmWipe, setConfirmWipe] = useState(false)
   const [busy, setBusy] = useState(false)
+
+  const [showKey, setShowKey] = useState(false)
+  const [models, setModels] = useState<string[]>([])
+  const [picking, setPicking] = useState<PickTarget | null>(null)
+  const [pulling, setPulling] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [testMsg, setTestMsg] = useState('')
 
   useEffect(() => {
     void store.storageEstimate().then(setUsage)
@@ -70,6 +84,44 @@ export function Settings() {
     }
   }
 
+  /* ------------------------------------------------------------ AI 相关动作 */
+
+  const openPicker = async (target: PickTarget) => {
+    if (models.length > 0) {
+      setPicking(target)
+      return
+    }
+    setPulling(true)
+    try {
+      const list = await listModels(ai)
+      setModels(list)
+      setPicking(target)
+    } catch (error) {
+      toast('拉取模型失败：' + describeAiError(error))
+    } finally {
+      setPulling(false)
+    }
+  }
+
+  const chooseModel = (name: string) => {
+    if (picking === 'default') updateAiConfig({ defaultModel: name })
+    else if (picking) setRoleModel(picking, name)
+    setPicking(null)
+  }
+
+  const runTest = async () => {
+    setTesting(true)
+    setTestMsg('')
+    try {
+      const reply = await testConnection(ai, ai.defaultModel)
+      setTestMsg(`通了。模型回了「${reply}」`)
+    } catch (error) {
+      setTestMsg('没通：' + describeAiError(error))
+    } finally {
+      setTesting(false)
+    }
+  }
+
   const importItems: SheetItem[] = [
     {
       key: 'merge',
@@ -87,6 +139,12 @@ export function Settings() {
     },
   ]
 
+  const modelItems: SheetItem[] = models.map((name) => ({
+    key: name,
+    label: name,
+    onClick: () => chooseModel(name),
+  }))
+
   return (
     <div className="app">
       <TopBar
@@ -100,6 +158,179 @@ export function Settings() {
       />
 
       <div className="page">
+        <div className="section-title">AI 创作</div>
+        <div className="list">
+          <div className="row" style={{ display: 'block' }}>
+            <div className="row__label" style={{ marginBottom: 6 }}>
+              网关地址
+            </div>
+            <input
+              className="input"
+              value={ai.baseUrl}
+              placeholder="https://你的网关/v1"
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => updateAiConfig({ baseUrl: event.target.value })}
+            />
+            <div className="row__hint" style={{ marginTop: 6 }}>
+              OpenAI 兼容接口。填到 /v1 就行，后面的路径墨匣自己补
+            </div>
+          </div>
+
+          <div className="row" style={{ display: 'block' }}>
+            <div className="row__label" style={{ marginBottom: 6 }}>
+              密钥
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                className="input"
+                type={showKey ? 'text' : 'password'}
+                value={ai.apiKey}
+                placeholder="sk-…"
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => updateAiConfig({ apiKey: event.target.value })}
+                style={{ flex: 1, minWidth: 0 }}
+              />
+              <button
+                type="button"
+                className="btn btn--ghost"
+                onClick={() => setShowKey((value) => !value)}
+              >
+                {showKey ? '隐藏' : '显示'}
+              </button>
+            </div>
+            <div className="row__hint" style={{ marginTop: 6 }}>
+              只存在这台手机里。不上传、不写进备份文件、不进代码
+            </div>
+          </div>
+
+          <div className="row" style={{ display: 'block' }}>
+            <div className="row__label" style={{ marginBottom: 6 }}>
+              默认模型
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                className="input"
+                value={ai.defaultModel}
+                placeholder="例如 gpt-4o"
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => updateAiConfig({ defaultModel: event.target.value })}
+                style={{ flex: 1, minWidth: 0 }}
+              />
+              <button
+                type="button"
+                className="btn btn--ghost"
+                disabled={pulling}
+                onClick={() => void openPicker('default')}
+              >
+                {pulling ? '拉取中' : '选择'}
+              </button>
+            </div>
+            <div className="row__hint" style={{ marginTop: 6 }}>
+              下面哪个环节没单独指定，就用它
+            </div>
+          </div>
+
+          <div className="row" style={{ display: 'block' }}>
+            <button
+              type="button"
+              className="btn btn--primary"
+              style={{ width: '100%' }}
+              disabled={testing}
+              onClick={() => void runTest()}
+            >
+              {testing ? '正在测试…' : '测试连接'}
+            </button>
+            {testMsg ? (
+              <div className="row__hint" style={{ marginTop: 8 }}>
+                {testMsg}
+              </div>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="section-title">各环节用哪个模型</div>
+        <div className="list">
+          {AI_ROLES.map((role) => (
+            <div className="row" key={role.key} style={{ display: 'block' }}>
+              <div className="row__label">{role.label}</div>
+              <div className="row__hint" style={{ marginBottom: 8 }}>
+                {role.duty} · {role.hint}
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  className="input"
+                  value={ai.roleModels[role.key]}
+                  placeholder={ai.defaultModel ? `留空 = ${ai.defaultModel}` : '留空 = 用默认模型'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(event) => setRoleModel(role.key, event.target.value)}
+                  style={{ flex: 1, minWidth: 0 }}
+                />
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  disabled={pulling}
+                  onClick={() => void openPicker(role.key)}
+                >
+                  选择
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="section-title">AI 高级设置</div>
+        <div className="list">
+          <div className="row" style={{ display: 'block' }}>
+            <div className="row__label" style={{ marginBottom: 4 }}>
+              想象力 <span className="row__value">{ai.temperature.toFixed(2)}</span>
+            </div>
+            <input
+              className="slider"
+              type="range"
+              min={0}
+              max={1.5}
+              step={0.05}
+              value={ai.temperature}
+              onChange={(event) => updateAiConfig({ temperature: Number(event.target.value) })}
+            />
+            <div className="row__hint">调低了稳、调高了野。写小说一般 0.8 左右</div>
+          </div>
+          <div className="row" style={{ display: 'block' }}>
+            <div className="row__label" style={{ marginBottom: 6 }}>
+              单次输出上限
+            </div>
+            <input
+              className="input"
+              type="number"
+              inputMode="numeric"
+              value={ai.maxTokens}
+              onChange={(event) => updateAiConfig({ maxTokens: Number(event.target.value) || 0 })}
+            />
+            <div className="row__hint" style={{ marginTop: 6 }}>
+              推理模型会先花一部分额度「思考」，这里给小了正文会是空的。建议 32000 起
+            </div>
+          </div>
+          <div className="row" style={{ display: 'block' }}>
+            <div className="row__label" style={{ marginBottom: 6 }}>
+              单次等待上限（秒）
+            </div>
+            <input
+              className="input"
+              type="number"
+              inputMode="numeric"
+              value={ai.timeout}
+              onChange={(event) => updateAiConfig({ timeout: Number(event.target.value) || 0 })}
+            />
+            <div className="row__hint" style={{ marginTop: 6 }}>
+              写一章可能要几分钟，别设太短
+            </div>
+          </div>
+        </div>
+
         <div className="section-title">外观</div>
         <div className="list">
           <div className="row" style={{ display: 'block' }}>
@@ -259,6 +490,13 @@ export function Settings() {
         title="导入备份"
         items={importItems}
         onClose={() => setImportSheet(false)}
+      />
+
+      <Sheet
+        open={picking !== null}
+        title={models.length > 0 ? `选一个模型（共 ${models.length} 个）` : '正在拉取模型…'}
+        items={modelItems}
+        onClose={() => setPicking(null)}
       />
 
       <ConfirmModal
