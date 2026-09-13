@@ -1,13 +1,25 @@
 import { useEffect, useState } from 'react'
+import type { StageKey } from './types'
 
 export type Route =
   | { name: 'shelf' }
   | { name: 'new' }
   | { name: 'book'; bookId: string }
   | { name: 'brief'; bookId: string }
+  | { name: 'stage'; bookId: string; stage: StageKey }
   | { name: 'write'; bookId: string; chapterId?: string }
   | { name: 'bible'; bookId: string }
   | { name: 'settings' }
+
+/** 地址里出现的环节名，认不出来就当没填 */
+const STAGE_KEYS: StageKey[] = [
+  'outline',
+  'volume-plan',
+  'chapter-outline',
+  'draft',
+  'polish',
+  'memory',
+]
 
 export function routeToPath(route: Route): string {
   switch (route.name) {
@@ -21,6 +33,8 @@ export function routeToPath(route: Route): string {
       return `#/book/${encodeURIComponent(route.bookId)}`
     case 'brief':
       return `#/brief/${encodeURIComponent(route.bookId)}`
+    case 'stage':
+      return `#/stage/${encodeURIComponent(route.bookId)}/${route.stage}`
     case 'bible':
       return `#/bible/${encodeURIComponent(route.bookId)}`
     case 'write': {
@@ -43,6 +57,13 @@ export function parseHash(hash: string): Route {
       return parts[1] ? { name: 'book', bookId: parts[1] } : { name: 'shelf' }
     case 'brief':
       return parts[1] ? { name: 'brief', bookId: parts[1] } : { name: 'shelf' }
+    case 'stage': {
+      if (!parts[1]) return { name: 'shelf' }
+      const stage = STAGE_KEYS.find((key) => key === parts[2])
+      return stage
+        ? { name: 'stage', bookId: parts[1], stage }
+        : { name: 'book', bookId: parts[1] }
+    }
     case 'bible':
       return parts[1] ? { name: 'bible', bookId: parts[1] } : { name: 'shelf' }
     case 'write':

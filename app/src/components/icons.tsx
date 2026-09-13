@@ -137,3 +137,23 @@ export const IconCheck = (props: IconProps) => (
     <path d="M5 13l4.5 4.5L19 7" />
   </Base>
 )
+
+export const IconPlay = (props: IconProps) => (
+  <Base {...props}>
+    <path d="M7 5.5l11 6.5-11 6.5z" />
+  </Base>
+)
+
+export const IconStop = (props: IconProps) => (
+  <Base {...props}>
+    <rect x="6.5" y="6.5" width="11" height="11" rx="1.6" />
+  </Base>
+)
+
+/** AI 环节的小标记 */
+export const IconSpark = (props: IconProps) => (
+  <Base {...props}>
+    <path d="M12 3.5l1.7 4.8 4.8 1.7-4.8 1.7L12 16.5l-1.7-4.8L5.5 10l4.8-1.7z" />
+    <path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" />
+  </Base>
+)

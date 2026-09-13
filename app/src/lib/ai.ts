@@ -238,6 +238,11 @@ export async function chatStream(options: StreamOptions): Promise<string> {
       }
     }
 
+    /* ★ 用户点了「停下」的时候，浏览器会把还没读完的流直接收掉：
+       reader.read() 会返回 done=true，看起来跟「正常读完」一模一样。
+       不在这里拦一下的话，半截内容会被当成「跑完了」，作业被标成 done。 */
+    if (signal.aborted) throw new AiError('已停止', 'aborted')
+
     try {
       await reader.cancel()
     } catch {

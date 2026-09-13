@@ -176,6 +176,15 @@ export function BookHome({ bookId }: { bookId: string }) {
       ]
     : []
 
+  /** 已经能跑的环节直接进执行页；还没接上的先弹个说明 */
+  const openStage = (stage: StageInfo) => {
+    if (stage.key === 'outline' || stage.key === 'chapter-outline') {
+      navigate({ name: 'stage', bookId, stage: stage.key })
+      return
+    }
+    setStageSheet(stage)
+  }
+
   if (loading) {
     return (
       <div className="app">
@@ -257,7 +266,7 @@ export function BookHome({ bookId }: { bookId: string }) {
               key={stage.info.key}
               type="button"
               className="stage"
-              onClick={() => setStageSheet(stage.info)}
+              onClick={() => openStage(stage.info)}
             >
               <span className={'stage__dot stage__dot--' + stage.tone} />
               <span className="stage__main">
@@ -298,8 +307,9 @@ export function BookHome({ bookId }: { bookId: string }) {
         </div>
 
         <div className="hint-box">
-          流水线的各个环节正在一个个接上。现在可以用的是：写作、设定、导出。
-          AI 环节接上之后，这里会多出「继续跑」的按钮。
+          {project?.outline.trim()
+            ? '点上面任意一环进去跑。现在能用的是「全书大纲」和「章节细纲」，主笔创作还在做。'
+            : '点「全书大纲」开始。先有大纲，细纲才有依据。'}
         </div>
       </div>
 

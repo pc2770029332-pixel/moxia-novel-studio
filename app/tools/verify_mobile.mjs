@@ -311,8 +311,30 @@ if (!pipeline.subtitle.includes('都市')) problems.push('书详情页没显示�
 if (pipeline.autoOn) problems.push('「全自动」开关默认不该是开着的')
 await shot('02d-book-home')
 
-/* 点一个环节，应当弹出这一环的说明与去处 */
+/* 点「全书大纲」应当直接进环节执行页 */
 await evalJs(`document.querySelector('.stage').click(); true`)
+await waitFor('.stage-head')
+const stageRoute = await evalJs('location.hash')
+console.log('  环节执行页路由', stageRoute)
+if (!String(stageRoute).includes('/stage/')) problems.push('点环节没有进执行页')
+const stagePage = JSON.parse(
+  await evalJs(`JSON.stringify({
+    head: (document.querySelector('.stage-head__name') || {}).textContent || '',
+    notice: !!document.querySelector('.notice'),
+    buttons: [...document.querySelectorAll('.bottom-bar .btn')].map((n) => n.textContent.trim()),
+  })`)
+)
+console.log('  大纲执行页：', JSON.stringify(stagePage))
+if (!stagePage.head.includes('全书大纲')) problems.push('大纲执行页没打开')
+if (!stagePage.notice) problems.push('没配 AI 时执行页没有提示条')
+if (!stagePage.buttons.some((b) => b.includes('开始生成大纲'))) problems.push('大纲执行页没有开始按钮')
+await check('大纲执行页')
+await shot('02e-stage-outline')
+
+/* 还没接上的环节，点了应当弹说明层 */
+await evalJs(`document.querySelector('.topbar .iconbtn').click(); true`)
+await waitFor('.pipeline')
+await evalJs(`[...document.querySelectorAll('.stage')][3].click(); true`)
 await sleep(600)
 const stageSheet = await evalJs(
   `[...document.querySelectorAll('.sheet__item span')].map((n) => n.textContent).join(' | ')`
@@ -320,7 +342,7 @@ const stageSheet = await evalJs(
 console.log('  环节抽屉：', stageSheet)
 if (!stageSheet.includes('去改创作任务书')) problems.push('环节抽屉里没有跳转入口')
 if (stageSheet.includes('「」')) problems.push('环节抽屉里的模型名是空的')
-await shot('02e-stage-sheet')
+await shot('02f-stage-sheet')
 await evalJs(`window.__byText('.sheet__cancel', '取消').click(); true`)
 await sleep(500)
 
@@ -334,7 +356,7 @@ await sleep(700)
 
 /* 快捷入口 → 回来改任务书，之前填的应当带出来 */
 await evalJs(`window.__byText('.list__title', '创作任务书').closest('.list__item').click(); true`)
-await sleep(1300)
+await waitFor('.chip')
 const backBrief = JSON.parse(
   await evalJs(`JSON.stringify({
     route: location.hash,
@@ -349,7 +371,7 @@ if (backBrief.title !== '长夜行舟') problems.push('回来改任务书时没�
 if (backBrief.chip !== '都市') problems.push('回来改任务书时没带出类型')
 if (!backBrief.logline.includes('送快递')) problems.push('回来改任务书时没带出一句话故事')
 await check('任务书-回改')
-await shot('02f-brief-edit')
+await shot('02g-brief-edit')
 await evalJs(`document.querySelector('.topbar .iconbtn').click(); true`)
 await waitFor('.pipeline')
 
