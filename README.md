@@ -79,6 +79,7 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
     │   ├── manifest.webmanifest   # 主屏图标与全屏配置
     │   ├── sw.js                  # 离线缓存
     │   └── icons/                 # 由 tools/make_icons.py 生成
+    ├── dist/                      # 构建产物（不入库）
     ├── src/
     │   ├── main.tsx
     │   ├── App.tsx                # 路由分发
@@ -102,7 +103,11 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
 
 ## 四、怎么放到手机上用
 
-（发布链接待补 —— 发布后写在这里）
+**线上地址（手机浏览器打开这个）：**
+
+```
+https://dafbeb541bf14a6b88747d0de6be71ec.sg.agentos-app.run
+```
 
 1. 手机浏览器打开上面这个网址
 2. 点浏览器菜单 → 「添加到主屏幕」
@@ -110,6 +115,15 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
 
 **注意**：稿子存在这台手机的浏览器存储里。虽然会自动保存，但**建议每隔一段时间点一次
 「设置 → 导出整库备份」**，把备份文件存到网盘或电脑。清理浏览器数据会清掉稿子。
+
+### 改完之后怎么更新线上版本
+
+```bash
+cd app
+/usr/local/bin/npm run pack      # 构建并把产物同步到 ../site
+```
+
+然后把 `site/` 目录重新发布一次即可（发布是覆盖式的，分享链接不变）。
 
 ---
 
