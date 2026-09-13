@@ -1,0 +1,46 @@
+# ===== 系统与编辑器杂项 =====
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/
+
+# ===== 依赖目录（体积大，不入库）=====
+node_modules/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# ===== 构建产物 =====
+dist/
+build/
+*.apk
+*.aab
+*.apks
+
+# ===== 本地密钥与配置（绝对不要提交）=====
+.env
+.env.*
+!.env.example
+*.key
+secrets.json
+config/settings.json
+config/local.*
+*.credentials.*
+
+# ===== 日志与临时文件 =====
+*.log
+logs/
+tmp/
+.tmp/
+.cache/
+
+# ===== 作品数据（用户自己的小说内容，不入库）=====
+作品数据/
+蒸馏/
+小说创作/
+output/
+*.local.md
