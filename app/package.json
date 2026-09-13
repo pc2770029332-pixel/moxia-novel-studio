@@ -1,0 +1,25 @@
+{
+  "name": "moxia",
+  "private": true,
+  "version": "0.2.0",
+  "description": "墨匣 · 手机上的小说创作台",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 5200 --strictPort",
+    "typecheck": "tsc --noEmit",
+    "verify": "node tools/verify_mobile.mjs"
+  },
+  "dependencies": {
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.0"
+  }
+}

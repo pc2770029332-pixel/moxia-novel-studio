@@ -1,0 +1,68 @@
+import { useEffect, useState } from 'react'
+import { Shelf } from './pages/Shelf'
+import { Editor } from './pages/Editor'
+import { Bible } from './pages/Bible'
+import { Settings } from './pages/Settings'
+import { useRoute } from './lib/router'
+import { applySettingsToDocument, initSettings, useSettings } from './lib/settings'
+import { registerToast } from './lib/toast'
+
+export default function App() {
+  const route = useRoute()
+  const settings = useSettings()
+  const [toastState, setToastState] = useState<{ id: number; text: string } | null>(null)
+
+  useEffect(() => {
+    void initSettings()
+  }, [])
+
+  useEffect(() => {
+    applySettingsToDocument(settings)
+  }, [settings])
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return undefined
+    const query = window.matchMedia('(prefers-color-scheme: dark)')
+    const handler = () => applySettingsToDocument(settings)
+    query.addEventListener('change', handler)
+    return () => query.removeEventListener('change', handler)
+  }, [settings])
+
+  useEffect(() => {
+    registerToast((text) => setToastState({ id: Date.now() + Math.random(), text }))
+    return () => registerToast(null)
+  }, [])
+
+  useEffect(() => {
+    if (!toastState) return undefined
+    const timer = window.setTimeout(() => setToastState(null), 2600)
+    return () => window.clearTimeout(timer)
+  }, [toastState])
+
+  useEffect(() => {
+    if (!import.meta.env.PROD) return undefined
+    if (!('serviceWorker' in navigator)) return undefined
+    const { protocol, hostname } = window.location
+    const localOk = hostname === '127.0.0.1' || hostname === 'localhost'
+    if (protocol !== 'https:' && !localOk) return undefined
+    const swUrl = new URL('sw.js', document.baseURI).href
+    navigator.serviceWorker.register(swUrl).catch(() => undefined)
+    return undefined
+  }, [])
+
+  return (
+    <>
+      {route.name === 'shelf' ? <Shelf /> : null}
+      {route.name === 'settings' ? <Settings /> : null}
+      {route.name === 'bible' ? <Bible bookId={route.bookId} /> : null}
+      {route.name === 'write' ? (
+        <Editor bookId={route.bookId} chapterId={route.chapterId} />
+      ) : null}
+      {toastState ? (
+        <div className="toast" key={toastState.id}>
+          {toastState.text}
+        </div>
+      ) : null}
+    </>
+  )
+}
