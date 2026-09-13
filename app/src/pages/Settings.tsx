@@ -10,7 +10,7 @@ import { describeAiError, listModels, testConnection } from '../lib/ai'
 import { setRoleModel, updateAiConfig, useAiConfig } from '../lib/aiConfig'
 import { AI_ROLES, type AiRole } from '../lib/types'
 
-const APP_VERSION = '0.3.0'
+const APP_VERSION = '0.3.2'
 
 const PREVIEW_TEXT =
   '他推开那扇门的时候，外面的雨正下得没有道理。屋里没有开灯，只有炉火在墙角慢慢地烧。'

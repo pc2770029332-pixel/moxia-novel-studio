@@ -31,6 +31,10 @@ export interface Chapter {
   order: number
   updatedAt: number
   chars: number
+  /** AI 写好的初稿，还没润色归档 */
+  draft?: string
+  /** 领导手动改过这一章，AI 的记忆要以这个版本为准 */
+  manualEdited?: boolean
 }
 
 export type CardKind = 'character' | 'world' | 'idea'
@@ -192,4 +196,145 @@ export const JOB_KIND_LABEL: Record<AiJobKind, string> = {
   draft: '主笔创作',
   polish: '润色归档',
   memory: '连续性记忆',
+}
+
+/* -------------------------------------------------------------- 创作项目 */
+
+/** 立项时填的信息，也就是这本书的「创作任务书」 */
+export interface ProjectBrief {
+  genre: string
+  logline: string
+  audience: string
+  style: string
+  theme: string
+  extra: string
+  reference: string
+  totalWords: number
+  totalChapters: number
+  wordsPerChapter: number
+}
+
+export const DEFAULT_BRIEF: ProjectBrief = {
+  genre: '',
+  logline: '',
+  audience: '',
+  style: '',
+  theme: '',
+  extra: '',
+  reference: '',
+  totalWords: 200000,
+  totalChapters: 100,
+  wordsPerChapter: 2000,
+}
+
+/** 流水线上的环节 */
+export type StageKey =
+  | 'outline'
+  | 'volume-plan'
+  | 'chapter-outline'
+  | 'draft'
+  | 'polish'
+  | 'memory'
+
+export interface StageInfo {
+  key: StageKey
+  label: string
+  duty: string
+  frequency: string
+  role: AiRole
+}
+
+export const STAGES: StageInfo[] = [
+  {
+    key: 'outline',
+    label: '全书大纲',
+    duty: '主线 · 人物命运 · 分卷 · 结局',
+    frequency: '每本书一次',
+    role: 'outline',
+  },
+  {
+    key: 'volume-plan',
+    label: '本卷规划',
+    duty: '这一卷的事件、场景与节奏',
+    frequency: '每卷一次',
+    role: 'planner',
+  },
+  {
+    key: 'chapter-outline',
+    label: '章节细纲',
+    duty: '一次 3 章，细到能直接下笔',
+    frequency: '反复跑',
+    role: 'detailer',
+  },
+  {
+    key: 'draft',
+    label: '主笔创作',
+    duty: '按细纲写正文，定风格与字数',
+    frequency: '每章一次',
+    role: 'writer',
+  },
+  {
+    key: 'polish',
+    label: '润色归档',
+    duty: '去 AI 味 · 补字数 · 定稿入正文',
+    frequency: '每章一次',
+    role: 'polisher',
+  },
+  {
+    key: 'memory',
+    label: '连续性记忆',
+    duty: '记人物状态与未回收伏笔',
+    frequency: '每章一次',
+    role: 'memory',
+  },
+]
+
+/** 一个创作项目的全部状态 */
+export interface ProjectState {
+  bookId: string
+  brief: ProjectBrief
+  /** 全自动：一路跑到底，不打断 */
+  auto: boolean
+  /** 各环节是否停下来等人工审核 */
+  review: Record<StageKey, boolean>
+  /** 全书大纲正文 */
+  outline: string
+  /** 本卷规划正文 */
+  volumePlan: string
+  /** 本卷规划对应第几卷，从 1 起；0 表示还没做 */
+  volumePlanFor: number
+  updatedAt: number
+}
+
+export const DEFAULT_PROJECT: Omit<ProjectState, 'bookId'> = {
+  brief: DEFAULT_BRIEF,
+  auto: false,
+  review: {
+    outline: true,
+    'volume-plan': false,
+    'chapter-outline': true,
+    draft: true,
+    polish: true,
+    memory: false,
+  },
+  outline: '',
+  volumePlan: '',
+  volumePlanFor: 0,
+  updatedAt: 0,
+}
+
+/** 单章的细纲与连续性记忆 */
+export interface ChapterPlan {
+  id: string
+  bookId: string
+  chapterNo: number
+  /** 这一章的细纲，主笔照着它写 */
+  outline: string
+  /** 这一章读完后压出来的记忆卡 */
+  memory: string
+  updatedAt: number
+}
+
+export function planId(bookId: string, chapterNo: number): string {
+  return `${bookId}#${chapterNo}`
 }

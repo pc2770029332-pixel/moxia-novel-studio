@@ -222,6 +222,19 @@ const check = async (label) => {
   return parsed
 }
 
+/* ★ 页面切来切去的时候，「睡固定毫秒」是会骗人的：
+   机器慢一点就还没渲染完，元素找不到，报的却是「功能坏了」。
+   统一改成等元素真的出现（最多等 8 秒），等不到才判定为问题。 */
+const waitFor = async (selector, timeout = 8000) => {
+  const deadline = Date.now() + timeout
+  for (;;) {
+    const found = await evalJs(`!!document.querySelector(${JSON.stringify(selector)})`)
+    if (found) return true
+    if (Date.now() > deadline) throw new Error('等不到元素出现：' + selector)
+    await sleep(150)
+  }
+}
+
 /* 先切到浅色，方便同时看清浅色配色 */
 await evalJs(`location.hash = '#/settings'; true`)
 await sleep(900)
@@ -236,19 +249,114 @@ console.log('【1】书架空态（浅色）')
 await check('书架-空')
 await shot('01-shelf-empty')
 
-console.log('【2】新建作品')
+console.log('【2】新建作品（创作任务书）')
 await evalJs(`document.querySelector('.fab').click(); true`)
-await sleep(600)
-await check('新建弹窗')
-await shot('02-new-book-dialog')
-await evalJs(`window.__setValue(document.querySelector('.modal .input'), '长夜行舟'); true`)
-await sleep(200)
-await evalJs(`window.__byText('.modal .btn--primary', '开始写').click(); true`)
-await sleep(1500)
+await sleep(1000)
+console.log('  当前路由', await evalJs('location.hash'))
+await check('立项表单')
+await shot('02-new-book-form')
+
+await evalJs(`window.__setValue(document.querySelector('.list .input'), '长夜行舟'); true`)
+await sleep(250)
+await evalJs(`window.__byText('.chip', '都市').click(); true`)
+await sleep(350)
+const chipOn = await evalJs(`!!document.querySelector('.chip--active')`)
+if (!chipOn) problems.push('类型快捷标签点了没反应')
+await evalJs(
+  `window.__setValue(document.querySelector('.list .textarea'), '一个送快递的年轻人，发现自己送的每一单都在改变别人的命运。'); true`
+)
+await sleep(350)
+await check('立项表单-已填')
+await shot('02b-new-book-filled')
+
+/* 「更多设置」折叠区要能展开，里面的三列篇幅也要能填 */
+await evalJs(`document.querySelector('.more-toggle').click(); true`)
+await sleep(500)
+const moreUi = JSON.parse(
+  await evalJs(`JSON.stringify({
+    open: !!document.querySelector('.triple'),
+    fields: [...document.querySelectorAll('.triple__label')].map((n) => n.textContent),
+  })`)
+)
+console.log('  更多设置：', JSON.stringify(moreUi))
+if (!moreUi.open) problems.push('「更多设置」展不开')
+if (moreUi.fields.length !== 3) problems.push('篇幅三列没出来')
+await check('立项表单-更多设置')
+await shot('02c-new-book-more')
+
+await evalJs(`window.__byText('.bottom-bar .btn', '建好，进去看看').click(); true`)
+await waitFor('.pipeline')
 const bookId = await evalJs(`location.hash.split('/')[2]`)
 console.log('  当前路由', await evalJs('location.hash'))
 
+console.log('【2.5】书详情页 · 创作流水线')
+await check('书详情页')
+const pipeline = JSON.parse(
+  await evalJs(`JSON.stringify({
+    stages: [...document.querySelectorAll('.stage__name')].map((n) => n.textContent),
+    badges: document.querySelectorAll('.stage__badge').length,
+    notice: !!document.querySelector('.notice'),
+    autoOn: !!document.querySelector('.switch--on'),
+    progress: !!document.querySelector('.progress__bar'),
+    title: (document.querySelector('.topbar__title') || {}).textContent || '',
+    subtitle: (document.querySelector('.topbar__subtitle') || {}).textContent || '',
+  })`)
+)
+console.log('  流水线：', JSON.stringify(pipeline))
+if (pipeline.stages.length !== 6) problems.push(`流水线不是 6 个环节（实测 ${pipeline.stages.length}）`)
+if (pipeline.badges !== 6) problems.push('流水线环节没有状态标记')
+if (!pipeline.progress) problems.push('书详情页缺少进度条')
+if (!pipeline.title.includes('长夜行舟')) problems.push('书详情页标题不对')
+if (!pipeline.subtitle.includes('都市')) problems.push('书详情页没显示任务书里的类型')
+if (pipeline.autoOn) problems.push('「全自动」开关默认不该是开着的')
+await shot('02d-book-home')
+
+/* 点一个环节，应当弹出这一环的说明与去处 */
+await evalJs(`document.querySelector('.stage').click(); true`)
+await sleep(600)
+const stageSheet = await evalJs(
+  `[...document.querySelectorAll('.sheet__item span')].map((n) => n.textContent).join(' | ')`
+)
+console.log('  环节抽屉：', stageSheet)
+if (!stageSheet.includes('去改创作任务书')) problems.push('环节抽屉里没有跳转入口')
+if (stageSheet.includes('「」')) problems.push('环节抽屉里的模型名是空的')
+await shot('02e-stage-sheet')
+await evalJs(`window.__byText('.sheet__cancel', '取消').click(); true`)
+await sleep(500)
+
+/* 全自动开关要能拨动并落库 */
+await evalJs(`document.querySelector('.switch').click(); true`)
+await sleep(700)
+const autoOn = await evalJs(`!!document.querySelector('.switch--on')`)
+if (!autoOn) problems.push('「全自动」开关拨不动')
+await evalJs(`document.querySelector('.switch').click(); true`)
+await sleep(700)
+
+/* 快捷入口 → 回来改任务书，之前填的应当带出来 */
+await evalJs(`window.__byText('.list__title', '创作任务书').closest('.list__item').click(); true`)
+await sleep(1300)
+const backBrief = JSON.parse(
+  await evalJs(`JSON.stringify({
+    route: location.hash,
+    title: (document.querySelector('.list .input') || {}).value || '',
+    chip: (document.querySelector('.chip--active') || {}).textContent || '',
+    logline: (document.querySelector('.list .textarea') || {}).value || '',
+  })`)
+)
+console.log('  回来改任务书：', JSON.stringify(backBrief))
+if (!backBrief.route.startsWith('#/brief/')) problems.push('「创作任务书」入口没进任务书页')
+if (backBrief.title !== '长夜行舟') problems.push('回来改任务书时没带出书名')
+if (backBrief.chip !== '都市') problems.push('回来改任务书时没带出类型')
+if (!backBrief.logline.includes('送快递')) problems.push('回来改任务书时没带出一句话故事')
+await check('任务书-回改')
+await shot('02f-brief-edit')
+await evalJs(`document.querySelector('.topbar .iconbtn').click(); true`)
+await waitFor('.pipeline')
+
 console.log('【3】写作页打字 + 自动保存')
+await evalJs(`document.querySelector('.bottom-bar .btn').click(); true`)
+await waitFor('.editor__area')
+console.log('  写作页路由', await evalJs('location.hash'))
 await evalJs(`window.__setValue(document.querySelector('.editor__area'),
   '他推开那扇门的时候，外面的雨正下得没有道理。\\n\\n屋里没有开灯，只有炉火在墙角慢慢地烧。\\n\\n“你来了。”一个声音从暗处传出来。'); true`)
 await sleep(1600)
@@ -312,8 +420,12 @@ console.log('  刷新后书架：', shelfInfo)
 if (shelfInfo.books !== 1) problems.push('刷新后作品没有持久化')
 if (!shelfInfo.text.includes('长夜行舟')) problems.push('刷新后书名不对')
 
+/* 点书卡进的是书详情页，再从详情页进写作页 */
+await waitFor('.book-card')
 await evalJs(`document.querySelector('.book-card button').click(); true`)
-await sleep(1400)
+await waitFor('.pipeline')
+await evalJs(`document.querySelector('.bottom-bar .btn').click(); true`)
+await waitFor('.editor__area')
 await evalJs(`document.querySelector('[aria-label="目录"]').click(); true`)
 await sleep(700)
 await evalJs(
@@ -652,8 +764,11 @@ if (jsonFiles.length > 0) {
   if (!restored.text.includes('长夜行舟')) problems.push('覆盖导入后书名不对')
 
   /* 12.4 恢复后正文也要在 */
+  await waitFor('.book-card')
   await evalJs(`document.querySelector('.book-card button').click(); true`)
-  await sleep(1500)
+  await waitFor('.pipeline')
+  await evalJs(`document.querySelector('.bottom-bar .btn').click(); true`)
+  await waitFor('.editor__area')
   await openDrawer()
   await evalJs(
     `[...document.querySelectorAll('.drawer .list__title')].find(n => n.textContent.includes('第一章')).closest('.list__item').click(); true`
@@ -748,6 +863,49 @@ if (!darkScheme.includes('dark') || darkScheme.includes('light')) {
 const contrast = lightPixel[0] - darkPixel[0]
 console.log(`  两套主题的亮度差：${contrast}（越大差别越明显）`)
 if (contrast < 120) problems.push(`浅色和深色差别太小（亮度只差 ${contrast}）`)
+
+/* ============================================================
+   【14】新页面（书详情 / 任务书）在深色下也得看得清
+   ============================================================ */
+console.log('【14】深色下的新页面')
+
+await switchTheme('深色')
+await waitFor('.book-card')
+await evalJs(`document.querySelector('.book-card button').click(); true`)
+await waitFor('.pipeline')
+const darkHome = JSON.parse(
+  await evalJs(`(() => {
+    const rgb = (c) => (c.match(/\\d+/g) || []).slice(0, 3).map(Number)
+    return JSON.stringify({
+      name: rgb(getComputedStyle(document.querySelector('.stage__name')).color),
+      duty: rgb(getComputedStyle(document.querySelector('.stage__duty')).color),
+      card: rgb(getComputedStyle(document.querySelector('.pipeline')).backgroundColor),
+    })
+  })()`)
+)
+console.log('  书详情页深色：', JSON.stringify(darkHome))
+if (darkHome.name[0] < 150) problems.push(`深色下环节标题太暗（rgb(${darkHome.name})）`)
+if (darkHome.duty[0] < 80) problems.push(`深色下环节说明太暗（rgb(${darkHome.duty})）`)
+if (darkHome.card[0] > 80) problems.push(`深色下流水线卡片不够深（rgb(${darkHome.card})）`)
+await check('书详情-深色')
+await shot('14-book-home-dark')
+
+await evalJs(`location.hash = '#/new'; true`)
+await waitFor('.chip')
+const darkBrief = JSON.parse(
+  await evalJs(`(() => {
+    const rgb = (c) => (c.match(/\\d+/g) || []).slice(0, 3).map(Number)
+    return JSON.stringify({
+      chip: rgb(getComputedStyle(document.querySelector('.chip')).color),
+      input: rgb(getComputedStyle(document.querySelector('.input')).backgroundColor),
+    })
+  })()`)
+)
+console.log('  任务书深色：', JSON.stringify(darkBrief))
+if (darkBrief.chip[0] < 100) problems.push(`深色下类型标签太暗（rgb(${darkBrief.chip})）`)
+if (darkBrief.input[0] > 90) problems.push(`深色下输入框不够深（rgb(${darkBrief.input})）`)
+await check('任务书-深色')
+await shot('14b-brief-dark')
 
 await send('Emulation.setAutoDarkModeOverride', { enabled: false })
 await switchTheme('跟随系统')

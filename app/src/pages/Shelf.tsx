@@ -3,7 +3,6 @@ import {
   ConfirmModal,
   Empty,
   Modal,
-  PromptModal,
   Sheet,
   TopBar,
   type SheetItem,
@@ -95,11 +94,9 @@ export function Shelf() {
   const [books, setBooks] = useState<Book[]>([])
   const [ready, setReady] = useState(false)
   const [menuFor, setMenuFor] = useState<Book | null>(null)
-  const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<Book | null>(null)
   const [removing, setRemoving] = useState<Book | null>(null)
   const [exportFor, setExportFor] = useState<Book | null>(null)
-  const [busy, setBusy] = useState(false)
 
   const refresh = useCallback(async () => {
     try {
@@ -120,20 +117,6 @@ export function Shelf() {
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [refresh])
-
-  const createBook = async (title: string) => {
-    if (busy) return
-    setBusy(true)
-    try {
-      const book = await store.createBook(title)
-      await refresh()
-      navigate({ name: 'write', bookId: book.id })
-    } catch (error) {
-      toast('新建失败：' + errorMessage(error))
-    } finally {
-      setBusy(false)
-    }
-  }
 
   const removeBook = async (book: Book) => {
     try {
@@ -253,7 +236,7 @@ export function Shelf() {
                 <button
                   type="button"
                   style={{ flex: '1 1 auto', minWidth: 0, textAlign: 'left' }}
-                  onClick={() => navigate({ name: 'write', bookId: book.id })}
+                  onClick={() => navigate({ name: 'book', bookId: book.id })}
                 >
                   <div className="book-card__title">{book.title}</div>
                   {book.author ? <div className="book-card__author">{book.author}</div> : null}
@@ -281,7 +264,7 @@ export function Shelf() {
         )}
       </div>
 
-      <button type="button" className="fab" aria-label="新建作品" onClick={() => setCreating(true)}>
+      <button type="button" className="fab" aria-label="新建作品" onClick={() => navigate({ name: 'new' })}>
         <IconPlus size={26} />
       </button>
 
@@ -297,17 +280,6 @@ export function Shelf() {
         title="导出全书"
         items={exportItems}
         onClose={() => setExportFor(null)}
-      />
-
-      <PromptModal
-        open={creating}
-        title="新建作品"
-        desc="先起个名字，之后随时能改。"
-        label="书名"
-        placeholder="例如：长夜行舟"
-        confirmText="开始写"
-        onConfirm={(value) => void createBook(value)}
-        onClose={() => setCreating(false)}
       />
 
       <InfoModal book={editing} onClose={() => setEditing(null)} onSaved={() => void refresh()} />

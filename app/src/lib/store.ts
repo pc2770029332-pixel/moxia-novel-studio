@@ -1,7 +1,17 @@
 import * as idb from './idb'
 import { countChars } from './text'
-import type { AiJob, AppSettings, Book, Card, CardKind, Chapter, Volume } from './types'
-import { DEFAULT_SETTINGS } from './types'
+import type {
+  AiJob,
+  AppSettings,
+  Book,
+  Card,
+  CardKind,
+  Chapter,
+  ChapterPlan,
+  ProjectState,
+  Volume,
+} from './types'
+import { DEFAULT_BRIEF, DEFAULT_PROJECT, DEFAULT_SETTINGS, planId } from './types'
 
 export function uid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -76,11 +86,12 @@ export async function updateBookInfo(
 }
 
 export async function deleteBook(id: string): Promise<void> {
-  const [volumes, chapters, cards, jobs] = await Promise.all([
+  const [volumes, chapters, cards, jobs, plans] = await Promise.all([
     idb.getAllBy<Volume>('volumes', 'bookId', id),
     idb.getAllBy<Chapter>('chapters', 'bookId', id),
     idb.getAllBy<Card>('cards', 'bookId', id),
     idb.getAllBy<AiJob>('jobs', 'bookId', id),
+    idb.getAllBy<ChapterPlan>('plans', 'bookId', id),
   ])
   await idb.delMany(
     'volumes',
@@ -98,6 +109,11 @@ export async function deleteBook(id: string): Promise<void> {
     'jobs',
     jobs.map((j) => j.id)
   )
+  await idb.delMany(
+    'plans',
+    plans.map((p) => p.id)
+  )
+  await idb.delOne('projects', id)
   await idb.delOne('books', id)
 }
 
@@ -391,23 +407,31 @@ export interface BackupPayload {
   volumes: Volume[]
   chapters: Chapter[]
   cards: Card[]
+  /** v2 起才有：创作项目的立项信息与进度 */
+  projects?: ProjectState[]
+  /** v2 起才有：每章的细纲与连续性记忆 */
+  plans?: ChapterPlan[]
 }
 
 export async function exportBackup(): Promise<string> {
-  const [books, volumes, chapters, cards] = await Promise.all([
+  const [books, volumes, chapters, cards, projects, plans] = await Promise.all([
     idb.getAll<Book>('books'),
     idb.getAll<Volume>('volumes'),
     idb.getAll<Chapter>('chapters'),
     idb.getAll<Card>('cards'),
+    idb.getAll<ProjectState>('projects'),
+    idb.getAll<ChapterPlan>('plans'),
   ])
   const payload: BackupPayload = {
     app: 'moxia',
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     books,
     volumes,
     chapters,
     cards,
+    projects,
+    plans,
   }
   return JSON.stringify(payload, null, 2)
 }
@@ -436,9 +460,11 @@ export async function importBackup(json: string, mode: 'replace' | 'merge'): Pro
   const volumes = parsed.volumes
   const chapters = parsed.chapters
   const cards = Array.isArray(parsed.cards) ? parsed.cards : []
+  const projects = Array.isArray(parsed.projects) ? parsed.projects : []
+  const plans = Array.isArray(parsed.plans) ? parsed.plans : []
 
   if (mode === 'replace') {
-    await idb.wipe(['books', 'volumes', 'chapters', 'cards'])
+    await idb.wipe(['books', 'volumes', 'chapters', 'cards', 'jobs', 'projects', 'plans'])
   } else {
     const existing = await listBooks()
     const existingIds = new Set(existing.map((b) => b.id))
@@ -452,11 +478,13 @@ export async function importBackup(json: string, mode: 'replace' | 'merge'): Pro
   await idb.putMany('volumes', volumes)
   await idb.putMany('chapters', chapters)
   if (cards.length > 0) await idb.putMany('cards', cards)
+  if (projects.length > 0) await idb.putMany('projects', projects)
+  if (plans.length > 0) await idb.putMany('plans', plans)
   return books.length
 }
 
 export async function clearAllData(): Promise<void> {
-  await idb.wipe(['books', 'volumes', 'chapters', 'cards'])
+  await idb.wipe(['books', 'volumes', 'chapters', 'cards', 'jobs', 'projects', 'plans'])
 }
 
 export async function storageEstimate(): Promise<string> {
@@ -471,4 +499,56 @@ export async function storageEstimate(): Promise<string> {
     /* 忽略 */
   }
   return '未知'
+}
+
+/* ---------------------------------------------------------------- 创作项目 */
+
+export async function getProject(bookId: string): Promise<ProjectState> {
+  const saved = await idb.getOne<ProjectState>('projects', bookId)
+  if (!saved) {
+    return { ...DEFAULT_PROJECT, bookId, brief: { ...DEFAULT_BRIEF } }
+  }
+  return {
+    ...DEFAULT_PROJECT,
+    ...saved,
+    brief: { ...DEFAULT_BRIEF, ...saved.brief },
+    review: { ...DEFAULT_PROJECT.review, ...saved.review },
+  }
+}
+
+export async function saveProject(project: ProjectState): Promise<ProjectState> {
+  const next: ProjectState = { ...project, updatedAt: Date.now() }
+  await idb.putOne('projects', next)
+  return next
+}
+
+/** 立项信息有没有填过（至少填了类型或一句话故事才算立过项） */
+export function isBriefFilled(project: ProjectState): boolean {
+  const brief = project.brief
+  return Boolean(brief.genre.trim() || brief.logline.trim())
+}
+
+export async function getPlan(bookId: string, chapterNo: number): Promise<ChapterPlan | undefined> {
+  return idb.getOne<ChapterPlan>('plans', planId(bookId, chapterNo))
+}
+
+export async function savePlan(plan: ChapterPlan): Promise<void> {
+  await idb.putOne('plans', { ...plan, updatedAt: Date.now() })
+}
+
+export async function listPlans(bookId: string): Promise<ChapterPlan[]> {
+  const plans = await idb.getAllBy<ChapterPlan>('plans', 'bookId', bookId)
+  return plans.sort((a, b) => a.chapterNo - b.chapterNo)
+}
+
+/** 这本书的细纲覆盖到第几章（连续覆盖的最大章号） */
+export async function outlineReach(bookId: string): Promise<number> {
+  const plans = await listPlans(bookId)
+  const withOutline = plans.filter((plan) => plan.outline.trim().length > 0)
+  let reach = 0
+  for (const plan of withOutline) {
+    if (plan.chapterNo === reach + 1) reach = plan.chapterNo
+    else if (plan.chapterNo > reach) break
+  }
+  return reach
 }

@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react'
 
 export type Route =
   | { name: 'shelf' }
+  | { name: 'new' }
+  | { name: 'book'; bookId: string }
+  | { name: 'brief'; bookId: string }
   | { name: 'write'; bookId: string; chapterId?: string }
   | { name: 'bible'; bookId: string }
   | { name: 'settings' }
@@ -10,8 +13,14 @@ export function routeToPath(route: Route): string {
   switch (route.name) {
     case 'shelf':
       return '#/shelf'
+    case 'new':
+      return '#/new'
     case 'settings':
       return '#/settings'
+    case 'book':
+      return `#/book/${encodeURIComponent(route.bookId)}`
+    case 'brief':
+      return `#/brief/${encodeURIComponent(route.bookId)}`
     case 'bible':
       return `#/bible/${encodeURIComponent(route.bookId)}`
     case 'write': {
@@ -28,6 +37,12 @@ export function parseHash(hash: string): Route {
   switch (parts[0]) {
     case 'settings':
       return { name: 'settings' }
+    case 'new':
+      return { name: 'new' }
+    case 'book':
+      return parts[1] ? { name: 'book', bookId: parts[1] } : { name: 'shelf' }
+    case 'brief':
+      return parts[1] ? { name: 'brief', bookId: parts[1] } : { name: 'shelf' }
     case 'bible':
       return parts[1] ? { name: 'bible', bookId: parts[1] } : { name: 'shelf' }
     case 'write':

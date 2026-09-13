@@ -3,6 +3,8 @@ import { Shelf } from './pages/Shelf'
 import { Editor } from './pages/Editor'
 import { Bible } from './pages/Bible'
 import { Settings } from './pages/Settings'
+import { BookHome } from './pages/BookHome'
+import { BriefEditor } from './pages/BriefEditor'
 import { useRoute } from './lib/router'
 import { applySettingsToDocument, initSettings, useSettings } from './lib/settings'
 import { initAiConfig } from './lib/aiConfig'
@@ -55,6 +57,9 @@ export default function App() {
   return (
     <>
       {route.name === 'shelf' ? <Shelf /> : null}
+      {route.name === 'new' ? <BriefEditor /> : null}
+      {route.name === 'brief' ? <BriefEditor bookId={route.bookId} /> : null}
+      {route.name === 'book' ? <BookHome bookId={route.bookId} /> : null}
       {route.name === 'settings' ? <Settings /> : null}
       {route.name === 'bible' ? <Bible bookId={route.bookId} /> : null}
       {route.name === 'write' ? (
