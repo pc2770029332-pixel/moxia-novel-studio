@@ -1,13 +1,20 @@
 import {
   buildDetailMessages,
+  buildDraftMessages,
   buildOutlineMessages,
   detailUsable,
+  DRAFT_LAYERS,
+  draftShortfall,
+  draftUsable,
   outlineMissingSections,
+  outlineSection,
   OUTLINE_SECTIONS,
   parseDetailOutput,
+  parseDraftOutput,
+  tailOf,
   volumePlanBlock,
 } from '../src/lib/prompts'
-import { DEFAULT_PROJECT, type Card, type ProjectState } from '../src/lib/types'
+import { DEFAULT_PROJECT, type Card, type ChapterPlan, type ProjectState } from '../src/lib/types'
 
 const cases: { name: string; text: string; from: number; count: number; expect: string }[] = [
   {
@@ -272,6 +279,167 @@ expect(
   'volumePlanBlock 空的时候只给一句提示',
   volumePlanBlock(book(), 7).includes('第 7 章') && volumePlanBlock(book(), 7).includes('还没有')
 )
+
+/* ============================================================
+   主笔创作（v0.3.5）：九层上下文装配 + 初稿解析
+   ============================================================ */
+
+console.log('\n【主笔：九层上下文要喂齐】')
+
+const planOf = (chapterNo: number, outline: string, memory = ''): ChapterPlan => ({
+  id: `b1#${chapterNo}`,
+  bookId: 'b1',
+  chapterNo,
+  outline,
+  memory,
+  updatedAt: 0,
+})
+
+const draftProject = book({
+  brief: {
+    ...DEFAULT_PROJECT.brief,
+    genre: '都市犯罪',
+    style: '冷峻、快节奏',
+    audience: '18–35 岁',
+    wordsPerChapter: 2000,
+    extra: '不要写超自然元素',
+  },
+  outline: [
+    '## 一、核心设定',
+    '主角林砚，想要证明自己。',
+    '',
+    '## 七、伏笔与回收',
+    '- 第 2 章埋（茶水间那通电话）→ 第 6 章回收（电话那头是上司）。',
+  ].join('\n'),
+  volumePlan: '- 卷名：暗流\n- 卷末钩子：老周把名单推到他面前。',
+  volumePlanFor: 1,
+})
+
+const draftPlans = [
+  planOf(1, '- 时间地点：周一上午，前台\n- 结尾：抽屉里多了一份不属于他的工牌'),
+  planOf(2, '- 时间地点：第三天下午，培训室', '林砚旁听了培训，拍下了资料。\n未回收伏笔：茶水间那通电话还没解释'),
+  planOf(3, '- 时间地点：当晚，公司楼下停车场\n- 结尾：名单第一个名字，是他自己'),
+]
+
+const draftMessages = buildDraftMessages({
+  project: draftProject,
+  cards,
+  plans: draftPlans,
+  chapterNo: 3,
+  previousText: '他把手机塞回兜里，走廊尽头的灯闪了一下。',
+})
+const draftText = userTextOf(draftMessages)
+
+for (const layer of DRAFT_LAYERS) {
+  expect(`第 ${DRAFT_LAYERS.indexOf(layer) + 2} 层「${layer}」在提示词里`, draftText.includes(`【${layer}】`))
+}
+expect('第 1 层角色设定在 system 里', draftMessages[0].role === 'system' && draftMessages[0].content.includes('主笔'))
+
+expect('全书大纲的内容进去了', draftText.includes('主角林砚，想要证明自己'))
+expect('本卷规划的内容进去了', draftText.includes('老周把名单推到他面前'))
+expect('人物卡进去了', draftText.includes('左撇子') && draftText.includes('不吃辣'))
+expect('上一章结尾带进去了', draftText.includes('走廊尽头的灯闪了一下'))
+expect('本章细纲带进去了', draftText.includes('当晚，公司楼下停车场'))
+expect('只带本章细纲，不把别的章当成本章', draftText.includes('周一上午，前台') === false)
+expect('伏笔清单从大纲第七段抠出来了', draftText.includes('茶水间那通电话') && draftText.includes('第 6 章回收'))
+expect('记忆卡里标记的未回收伏笔也带上了', draftText.includes('未回收伏笔') && draftText.includes('还没解释'))
+expect('写作要求里带上了目标字数与浮动范围', draftText.includes('2000 字左右') && draftText.includes('1800–2200'))
+expect('写作要求里带上了类型与风格', draftText.includes('都市犯罪') && draftText.includes('冷峻、快节奏'))
+expect('作者补充要求进去了', draftText.includes('不要写超自然元素'))
+
+/* 第 1 章：没有上一章，要说清楚这是开头 */
+const firstChapterText = userTextOf(
+  buildDraftMessages({ project: draftProject, cards: [], plans: draftPlans, chapterNo: 1 })
+)
+expect('第 1 章明说「全书第一章，前面还没有正文」', firstChapterText.includes('这是全书第一章'))
+expect('第 1 章没有伪造「上一章结尾」', !firstChapterText.includes('走廊尽头'))
+
+/* 没有记忆卡时，用前几章的细纲顶上，别让前情空着 */
+const noMemoryText = userTextOf(
+  buildDraftMessages({
+    project: draftProject,
+    cards: [],
+    plans: [planOf(1, '- 第一章：林砚入职'), planOf(2, '- 第二章：旁听培训')],
+    chapterNo: 3,
+  })
+)
+expect('没有记忆卡时用前几章细纲当前情', noMemoryText.includes('还没有记忆卡') && noMemoryText.includes('林砚入职'))
+expect('没有人物卡时也不至于崩', noMemoryText.includes('【人物档案】'))
+
+console.log('\n【主笔：上一章结尾怎么截】')
+const paras = Array.from({ length: 30 }, (_, i) => `第${i}段` + '字'.repeat(96)).join('\n')
+const longTail = tailOf(paras, 800)
+expect('超长时按字数截断', longTail.length <= 800, `实得 ${longTail.length}`)
+expect('是原文的一段尾巴，没改动内容', paras.endsWith(longTail))
+expect('从段落边界切开，不把一段切两半', longTail.startsWith('第'), longTail.slice(0, 12))
+expect('短文本原样返回', tailOf('就一句话。', 800) === '就一句话。')
+
+/* 整段就一个换行、还落在最后：这时不能为了「对齐段落」只返回几个字 */
+const oneBreak = `${'开'.repeat(3000)}\n最后一段话在这里。`
+const single = tailOf(oneBreak, 800)
+expect(
+  '唯一换行太靠后时宁可多留，不切成一小截',
+  single.length > 700 && single.endsWith('最后一段话在这里。'),
+  `实得 ${single.length} 字`
+)
+
+console.log('\n【主笔：大纲分段抠取】')
+const section = outlineSection(draftProject.outline, '七、伏笔与回收')
+expect('抠出第七段', section.includes('第 6 章回收'))
+expect('没有把上一段带进来', !section.includes('核心设定') && !section.includes('想要证明自己'))
+expect('大纲里没这一段时返回空串', outlineSection('## 一、核心设定\n只有一段。', '七、伏笔与回收') === '')
+
+console.log('\n【主笔：初稿解析】')
+
+const plain = parseDraftOutput(`第 3 章 雨夜
+他推开门，雨声一下子涌进来。
+
+走廊里没有人。`)
+expect('认出标题行', plain.title === '第 3 章 雨夜' && plain.chapterNo === 3)
+expect('正文不含标题', !plain.body.includes('第 3 章 雨夜') && plain.body.startsWith('他推开门'))
+
+const hashed = parseDraftOutput(`# 第 12 章 名单\n正文开始。`)
+expect('「# 第 12 章」也认', hashed.chapterNo === 12 && hashed.body === '正文开始。')
+
+const bold = parseDraftOutput(`**第7章 夜谈**\n\n正文。`)
+expect('粗体标题也认', bold.chapterNo === 7 && bold.body === '正文。')
+
+const cnTitle = parseDraftOutput(`第二十一章 归途\n\n正文。`)
+expect('中文数字章号也认', cnTitle.chapterNo === 21, `实得 ${cnTitle.chapterNo}`)
+
+const fenced = parseDraftOutput('```markdown\n第 4 章 试探\n\n正文在这里。\n```')
+expect('去掉 ``` 围栏', fenced.chapterNo === 4 && fenced.body === '正文在这里。')
+
+const noisy = parseDraftOutput(`好的，以下是第 5 章的正文：
+
+第 5 章 落子
+他坐下来，把手按在桌面上。
+
+（本章完）`)
+expect('去掉开场白', noisy.body.startsWith('他坐下来'))
+expect('去掉结尾的「（本章完）」', !noisy.body.includes('本章完'))
+expect('标题仍然认出来', noisy.chapterNo === 5)
+
+const noTitle = parseDraftOutput('他推开门，雨声涌进来。')
+expect('模型没写标题时不硬造', noTitle.title === '' && noTitle.chapterNo === 0)
+expect('没标题时正文照样完整', noTitle.body === '他推开门，雨声涌进来。')
+
+/* ★ 正文第一句以「这是」开头是常见写法，绝不能被当成客套话删掉 */
+const openingSentence = parseDraftOutput(`第 1 章 雨夜
+这是一个雨夜。
+他站在门口。`)
+expect(
+  '第一句「这是……」是正文，不能当客套话删掉',
+  openingSentence.body.startsWith('这是一个雨夜。'),
+  JSON.stringify(openingSentence.body)
+)
+
+expect('太短的稿子判定为不可用', !draftUsable(parseDraftOutput('第 1 章 短\n就一句。')))
+expect('像样的稿子判定为可用', draftUsable(parseDraftOutput(`第 1 章 长\n${'字'.repeat(300)}`)))
+
+expect('字数差多少算得对', draftShortfall('字'.repeat(1500), 2000) === 500)
+expect('字数够了就是负数', draftShortfall('字'.repeat(2200), 2000) === -200)
+expect('没设目标字数时不报警', draftShortfall('字'.repeat(10), 0) === 0)
 
 console.log(bad === 0 ? '\n全部通过' : `\n有 ${bad} 处不对`)
 process.exit(bad === 0 ? 0 : 1)

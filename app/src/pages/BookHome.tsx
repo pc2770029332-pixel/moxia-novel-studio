@@ -13,10 +13,13 @@ import {
   type ChapterPlan,
   type ProjectState,
   type StageInfo,
-  type Volume,
+  type StageKey,
 } from '../lib/types'
 
 type Tone = 'todo' | 'doing' | 'done'
+
+/** 已经接上的环节：点进去直接进执行页，其余的先弹说明 */
+const RUNNABLE_STAGES: StageKey[] = ['outline', 'chapter-outline', 'draft']
 
 interface StageView {
   info: StageInfo
@@ -29,7 +32,6 @@ export function BookHome({ bookId }: { bookId: string }) {
   const [book, setBook] = useState<Book | null>(null)
   const [project, setProject] = useState<ProjectState | null>(null)
   const [chapters, setChapters] = useState<Chapter[]>([])
-  const [volumes, setVolumes] = useState<Volume[]>([])
   const [plans, setPlans] = useState<ChapterPlan[]>([])
   const [loading, setLoading] = useState(true)
   const [stageSheet, setStageSheet] = useState<StageInfo | null>(null)
@@ -38,17 +40,15 @@ export function BookHome({ bookId }: { bookId: string }) {
   const [confirmDelete, setConfirmDelete] = useState(false)
 
   const load = useCallback(async () => {
-    const [b, p, c, v, pl] = await Promise.all([
+    const [b, p, c, pl] = await Promise.all([
       store.getBook(bookId),
       store.getProject(bookId),
-      store.listChapters(bookId),
-      store.listVolumes(bookId),
+      store.listChaptersInOrder(bookId),
       store.listPlans(bookId),
     ])
     setBook(b ?? null)
     setProject(p)
     setChapters(c)
-    setVolumes(v)
     setPlans(pl)
     setLoading(false)
   }, [bookId])
@@ -57,15 +57,8 @@ export function BookHome({ bookId }: { bookId: string }) {
     void load()
   }, [load])
 
-  /* 按「第几卷 + 卷内第几章」排出真实阅读顺序 */
-  const ordered = (() => {
-    const volumeOrder = new Map(volumes.map((v) => [v.id, v.order]))
-    return [...chapters].sort((a, b) => {
-      const va = volumeOrder.get(a.volumeId) ?? 0
-      const vb = volumeOrder.get(b.volumeId) ?? 0
-      return va - vb || a.order - b.order
-    })
-  })()
+  /* 已经是真实阅读顺序了（卷序 → 卷内序），章节号 = 下标 + 1 */
+  const ordered = chapters
 
   const doneCount = ordered.filter((chapter) => chapter.content.trim().length > 0).length
   const target = project?.brief.totalChapters ?? 0
@@ -178,7 +171,7 @@ export function BookHome({ bookId }: { bookId: string }) {
 
   /** 已经能跑的环节直接进执行页；还没接上的先弹个说明 */
   const openStage = (stage: StageInfo) => {
-    if (stage.key === 'outline' || stage.key === 'chapter-outline') {
+    if (RUNNABLE_STAGES.includes(stage.key)) {
       navigate({ name: 'stage', bookId, stage: stage.key })
       return
     }
@@ -308,7 +301,7 @@ export function BookHome({ bookId }: { bookId: string }) {
 
         <div className="hint-box">
           {project?.outline.trim()
-            ? '点上面任意一环进去跑。现在能用的是「全书大纲」和「章节细纲」，主笔创作还在做。'
+            ? '点上面任意一环进去跑。现在能用的是「全书大纲」「章节细纲」和「主笔创作」。'
             : '点「全书大纲」开始。先有大纲，细纲才有依据。'}
         </div>
       </div>

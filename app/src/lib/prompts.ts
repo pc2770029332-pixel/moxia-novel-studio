@@ -12,6 +12,7 @@
  */
 
 import type { ChatMessage } from './ai'
+import { countChars } from './text'
 import type { Card, ChapterPlan, ProjectBrief, ProjectState } from './types'
 import { CARD_KIND_LABEL } from './types'
 
@@ -41,10 +42,10 @@ export function briefBlock(brief: ProjectBrief): string {
 }
 
 /** 人物卡 / 世界观卡，作为大纲的输入素材 */
-export function cardsBlock(cards: Card[]): string {
-  if (cards.length === 0) return '【已有的人物与设定】\n（暂无，请你来定）\n'
+export function cardsBlock(cards: Card[], title = '已有的人物与设定'): string {
+  if (cards.length === 0) return `【${title}】\n（暂无，请你来定）\n`
   const order: Card['kind'][] = ['character', 'world', 'idea']
-  let text = '【已有的人物与设定】（作者手填的，必须尊重，不要另起炉灶）\n'
+  let text = `【${title}】（作者手填的，必须尊重，不要另起炉灶）\n`
   for (const kind of order) {
     const group = cards.filter((card) => card.kind === kind)
     if (group.length === 0) continue
@@ -258,6 +259,206 @@ ${chapterTitles}`
   ]
 }
 
+/* ------------------------------------------------------------ 主笔创作 */
+
+/**
+ * 主笔这一环必须喂齐的九层上下文，顺序固定。
+ *
+ * 第 1 层是系统提示词里的「角色设定」，剩下 8 层是那条 user 消息里的分块。
+ * 提示词装配与验收脚本共用这一份，改这里两边一起变。
+ */
+export const DRAFT_LAYERS = [
+  '全书大纲',
+  '本卷规划',
+  '人物档案',
+  '前情提要',
+  '上一章结尾',
+  '未回收伏笔',
+  '本章细纲',
+  '写作要求',
+] as const
+
+/** 「上一章结尾」带多少字原文：够接上语气，又不至于把上下文撑爆 */
+export const TAIL_CHARS = 1200
+
+/** 前情提要最多带最近几章的记忆卡 */
+export const MEMORY_KEEP = 10
+
+const DRAFT_SYSTEM = `你是一位中文小说主笔。你只负责把这一章的细纲写成正文，别的事都不做。
+
+铁律：
+1. 只写这一章。不许写下一章的内容，不许把细纲抄一遍当正文。
+2. 严格照细纲写：时间地点、出场人物、关键事件、结尾钩子，一个都不能少，顺序也不能乱。
+3. 全书大纲里写死的人物身份与最终命运、本卷规划里定下的事件，一律不许改。
+4. 人物不许前后矛盾。性格、习惯、说话方式、已经知道的信息，都要跟「前情提要」和「上一章结尾」对得上。
+5. 开头直接进场景，接着上一章的语气往下写，不要重新交代背景。
+6. 用具体的动作、对话、细节往前推。不要写「他心里很复杂」这类概括。
+7. 直接开始写正文。不要写「好的」「以下是」这类开场白，不要解释思路，不要在结尾加总结。`
+
+/** 从大纲里抠出某一段的正文（比如「七、伏笔与回收」） */
+export function outlineSection(text: string, section: string): string {
+  const wanted = outlineKey(section)
+  const lines = text.split('\n')
+
+  let start = -1
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index].trim()
+    if (!line || line.length > 60) continue
+    if (outlineKey(line) === wanted) {
+      start = index + 1
+      break
+    }
+  }
+  if (start < 0) return ''
+
+  const body: string[] = []
+  for (let index = start; index < lines.length; index += 1) {
+    const trimmed = lines[index].trim()
+    /* 撞到下一个段落标题就停 */
+    if (trimmed && trimmed.length <= 60) {
+      const key = outlineKey(trimmed)
+      if (OUTLINE_SECTIONS.some((item) => outlineKey(item) === key)) break
+    }
+    body.push(lines[index])
+  }
+  return body.join('\n').trim()
+}
+
+/** 取一段文本的结尾，尽量从段落边界切，别把一句话切两半 */
+export function tailOf(text: string, maxChars = TAIL_CHARS): string {
+  const trimmed = text.trim()
+  if (trimmed.length <= maxChars) return trimmed
+  const cut = trimmed.slice(-maxChars)
+  const boundary = cut.indexOf('\n')
+  /* 第一个换行太靠后就不切了，否则剩不下几个字 */
+  if (boundary >= 0 && boundary < cut.length - 200) return cut.slice(boundary + 1).trim()
+  return cut.trim()
+}
+
+/** 前情提要：最近几章压缩出来的记忆卡；还没有记忆卡就拿前几章的细纲顶上 */
+export function memoryBlock(plans: ChapterPlan[], uptoChapter: number, keep = MEMORY_KEEP): string {
+  const withMemory = plans
+    .filter((plan) => plan.memory.trim() && plan.chapterNo < uptoChapter)
+    .sort((a, b) => a.chapterNo - b.chapterNo)
+
+  if (withMemory.length > 0) {
+    let text = '【前情提要】（最近这几章发生了什么、人物现在是什么状态）\n'
+    for (const plan of withMemory.slice(-keep)) {
+      text += `\n## 第 ${plan.chapterNo} 章\n${plan.memory.trim()}\n`
+    }
+    return text
+  }
+
+  /* 记忆卡还没生成（记忆官是后面那一环）：退一步用前几章的细纲说明已经发生过什么 */
+  const prior = plans
+    .filter((plan) => plan.outline.trim() && plan.chapterNo < uptoChapter)
+    .sort((a, b) => a.chapterNo - b.chapterNo)
+  if (prior.length === 0) return '【前情提要】\n（这是全书开头，前面还没有发生过任何事）\n'
+
+  let text = '【前情提要】（还没有记忆卡，下面是前几章已经定下的细纲，用来避免写重、写矛盾）\n'
+  for (const plan of prior.slice(-3)) text += `\n## 第 ${plan.chapterNo} 章\n${plan.outline.trim()}\n`
+  return text
+}
+
+/** 未回收伏笔：大纲里的伏笔清单 + 记忆卡里仍标着「未回收伏笔：」的 */
+export function foreshadowBlock(
+  project: ProjectState,
+  plans: ChapterPlan[],
+  uptoChapter: number
+): string {
+  const list = outlineSection(project.outline, '七、伏笔与回收')
+
+  const carried: string[] = []
+  for (const plan of plans) {
+    if (plan.chapterNo >= uptoChapter || !plan.memory.trim()) continue
+    for (const raw of plan.memory.split('\n')) {
+      const matched = /^[-*•\s]*未回收伏笔\s*[:：]\s*(.+)$/.exec(raw.trim())
+      if (matched) carried.push(`第 ${plan.chapterNo} 章之后还没收：${matched[1].trim()}`)
+    }
+  }
+
+  let text = '【未回收伏笔】\n'
+  text += list
+    ? `大纲里定下的伏笔清单（还没到回收章的不要提前用掉）：\n${list}\n`
+    : '（大纲里没有单列伏笔清单）\n'
+  if (carried.length > 0) {
+    text += `\n已经埋下、还没回收的：\n${carried.map((one) => `- ${one}`).join('\n')}\n`
+  }
+  text += '\n写这一章时：该埋的埋、该收的收；已经回收过的伏笔不要重复回收。'
+  return text
+}
+
+/** 这一章打算写多少字 */
+export function targetWordsOf(project: ProjectState): number {
+  return project.brief.wordsPerChapter > 0 ? project.brief.wordsPerChapter : 2000
+}
+
+/** 写作要求：字数、视角、节奏、禁忌 */
+function writingRules(project: ProjectState, chapterNo: number, targetWords: number): string {
+  const brief = project.brief
+  const low = Math.round(targetWords * 0.9)
+  const high = Math.round(targetWords * 1.1)
+  const lines = [
+    `- 这一章是第 ${chapterNo} 章。`,
+    `- 目标字数：${targetWords} 字左右（${low}–${high} 字）。字数不够就把细节、对话、动作写足，不要注水。`,
+    '- 视角：跟上一章保持一致，一章之内不换人称，不写主角不可能知道的事。',
+    '- 节奏：一章一个完整的小起伏。开头三句就进场景，不要铺垫。',
+    brief.genre.trim() ? `- 类型：${brief.genre.trim()}` : '',
+    brief.style.trim() ? `- 风格：${brief.style.trim()}` : '',
+    brief.audience.trim() ? `- 读者：${brief.audience.trim()}` : '',
+    brief.extra.trim() ? `- 作者补充要求：${brief.extra.trim()}` : '',
+    '- 禁忌：不要写章节标题以外的小标题；不要写提纲式的短句罗列；不要出现「作为一个 AI」这类跳出故事的表述。',
+  ].filter(Boolean)
+  return `【写作要求】\n${lines.join('\n')}\n`
+}
+
+/**
+ * 装配主笔创作的九层上下文。
+ *
+ * 按 `docs/v2-设计草案.md` 的配方来，不是把全书塞进去：
+ * 总纲 + 本卷 + 最近记忆 + 本章细纲，配上人物档案、上一章结尾、未回收伏笔、写作要求。
+ */
+export function buildDraftMessages(options: {
+  project: ProjectState
+  cards: Card[]
+  plans: ChapterPlan[]
+  chapterNo: number
+  /** 上一章的正文（还没定稿就用初稿），用来接语气与衔接 */
+  previousText?: string
+}): ChatMessage[] {
+  const { project, cards, plans, chapterNo, previousText = '' } = options
+  const targetWords = targetWordsOf(project)
+  const plan = plans.find((item) => item.chapterNo === chapterNo)
+  const tail = tailOf(previousText)
+
+  const user = `请写第 ${chapterNo} 章的正文。
+
+【全书大纲】
+${project.outline.trim() || '（还没写全书大纲，请按创作任务书自行把握主线）'}
+
+【本卷规划】
+${project.volumePlan.trim() || '（还没定本卷规划，请照全书大纲把握这一卷的走向）'}
+
+${cardsBlock(cards, '人物档案')}
+${memoryBlock(plans, chapterNo)}
+【上一章结尾】
+${tail || '（这是全书第一章，前面还没有正文）'}
+
+${foreshadowBlock(project, plans, chapterNo)}
+【本章细纲】
+${plan?.outline.trim() || '（这一章还没有细纲，请照全书大纲和本卷规划自行安排）'}
+
+${writingRules(project, chapterNo, targetWords)}
+【怎么交稿】
+只输出第 ${chapterNo} 章的正文：第一行写章节标题（形如「第 ${chapterNo} 章 标题」），空一行，然后直接开始写。
+不要重复上面任何标记，不要分节，不要加说明或总结。`
+
+  return [
+    { role: 'system', content: DRAFT_SYSTEM },
+    { role: 'user', content: user },
+  ]
+}
+
 /* ------------------------------------------------------------ 输出解析 */
 
 export interface ParsedDetail {
@@ -348,4 +549,142 @@ export function parseDetailOutput(
 /** 解析结果够不够用：至少要有一章的细纲 */
 export function detailUsable(parsed: ParsedDetail): boolean {
   return parsed.chapters.length > 0
+}
+
+/* ------------------------------------------------- 初稿（主笔输出）解析 */
+
+export interface ParsedDraft {
+  /** 模型自己写的章节标题，没写就是空串 */
+  title: string
+  /** 正文（不含标题行） */
+  body: string
+  /** 标题里带的章号，认不出来是 0 */
+  chapterNo: number
+}
+
+/** 去掉模型习惯包上的 ``` 围栏 */
+function stripFences(text: string): string {
+  return text
+    .split('\n')
+    .filter((line) => !/^\s*```[a-zA-Z]*\s*$/.test(line))
+    .join('\n')
+}
+
+const CN_NUM: Record<string, number> = {
+  一: 1,
+  二: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+}
+
+/** 认个简单的中文数字（一 ~ 九十九），认不出来返回 0 */
+function chineseNumber(text: string): number {
+  if (!/^[一二三四五六七八九十]+$/.test(text)) return 0
+  if (text === '十') return 10
+  const tenAt = text.indexOf('十')
+  if (tenAt < 0) return text.length === 1 ? CN_NUM[text] ?? 0 : 0
+  const head = tenAt === 0 ? 1 : CN_NUM[text.slice(0, tenAt)] ?? 0
+  if (!head) return 0
+  const rest = text.slice(tenAt + 1)
+  if (!rest) return head * 10
+  const tail = CN_NUM[rest] ?? 0
+  return tail ? head * 10 + tail : 0
+}
+
+/** 这一行是不是章节标题；是的话把章号和标题认出来 */
+function draftTitleOf(raw: string): { chapterNo: number; title: string } | null {
+  const text = raw
+    .trim()
+    .replace(/^#{1,6}\s*/, '')
+    .replace(/^\*\*(.+?)\*\*$/, '$1')
+    .replace(/^[【[]\s*/, '')
+    .replace(/\s*[】\]]$/, '')
+    .replace(/[:：]\s*$/, '')
+    .trim()
+  if (!text || text.length > 40) return null
+
+  const matched = /^第\s*([0-9０-９]+|[一二三四五六七八九十]+)\s*章\s*(.*)$/.exec(text)
+  if (!matched) return null
+  const rawNo = matched[1].replace(/[０-９]/g, (ch) => String(ch.charCodeAt(0) - 0xff10))
+  const chapterNo = /^[0-9]+$/.test(rawNo) ? Number(rawNo) : chineseNumber(rawNo)
+  return { chapterNo, title: text }
+}
+
+/**
+ * 开头这几句是模型的客套话，不是正文。
+ *
+ * 判得很紧：除了要有客套话的开头，还得明显是在交代自己在干什么
+ * （以冒号收尾，或者提到「正文 / 如下 / 往下写」）。
+ * 否则「这是一个雨夜。」这种正常的第一句会被当成客套话删掉——那是要命的。
+ */
+function isOpeningNoise(line: string): boolean {
+  const text = line.trim()
+  if (!text || text.length > 30) return false
+  if (!/[：:]$/.test(text) && !/正文|如下|往下写/.test(text)) return false
+  return /^(好的|好[，,。]|以下是|下面是|这是|明白|收到|没问题|当然)/.test(text)
+}
+
+/**
+ * 把模型交上来的这一章理干净：拆出标题和正文。
+ *
+ * 模型不会每次都守规矩，所以容错是必要的：
+ * - 外面可能包一层 ``` 围栏
+ * - 标题可能写成 `# 第 3 章 雨夜`、`**第3章**`、或者干脆没写
+ * - 标题前面可能多一句「好的，以下是第三章的正文」
+ * - 结尾可能自己加一句「（本章完）」
+ */
+export function parseDraftOutput(text: string): ParsedDraft {
+  const lines = stripFences(text).split('\n')
+
+  let title = ''
+  let chapterNo = 0
+  let start = 0
+
+  /* 先跳过开头的空行和客套话，再看第一行是不是标题 */
+  let probe = 0
+  let noise = 0
+  while (probe < lines.length && noise < 3) {
+    const line = lines[probe]
+    if (!line.trim()) {
+      probe += 1
+      continue
+    }
+    const found = draftTitleOf(line)
+    if (found) {
+      title = found.title
+      chapterNo = found.chapterNo
+      start = probe + 1
+      break
+    }
+    if (isOpeningNoise(line)) {
+      noise += 1
+      probe += 1
+      continue
+    }
+    break
+  }
+
+  let body = lines.slice(start).join('\n').trim()
+  /* 结尾常见的尾巴，去掉 */
+  body = body
+    .replace(/\n+\s*[（(]?\s*(本章完|全文完|字数[:：][^)）]*)\s*[)）]?\s*$/, '')
+    .trim()
+
+  return { title, body, chapterNo }
+}
+
+/** 这一章交的稿够不够用：至少得有像样的正文 */
+export function draftUsable(parsed: ParsedDraft): boolean {
+  return countChars(parsed.body) >= 200
+}
+
+/** 正文比目标字数差多少；负数表示已经够了 */
+export function draftShortfall(body: string, targetWords: number): number {
+  if (targetWords <= 0) return 0
+  return targetWords - countChars(body)
 }

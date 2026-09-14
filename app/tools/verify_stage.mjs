@@ -850,6 +850,327 @@ const stillSaved = await evalJs(`(async () => {
 console.log('  已收下的大纲没被这次重跑污染 =', stillSaved)
 if (!stillSaved) problems.push('重跑把已经收下的大纲污染了')
 
+/* ---------------------------------------------------------- 主笔创作 */
+
+console.log('\n【7】主笔创作环节（九层上下文 + 初稿不进正文）')
+
+/* 一章像样的初稿：目标 2000 字，这里给它 2000 出头 */
+const draftPara = (n) => `这是第 ${n} 段的正文。` + '雨声打在玻璃上，他没有回头。'.repeat(13)
+const DRAFT1 = `第 1 章 暗流\n\n${Array.from({ length: 11 }, (_, i) => draftPara(i + 1)).join('\n\n')}`
+const DRAFT3 = `第 3 章 停车场\n\n${Array.from({ length: 11 }, (_, i) => `第三段之${i + 1}。` + '桌上的名单被灯光照得发白。'.repeat(6)).join('\n\n')}`
+
+await evalJs(`(() => {
+  window.__mock.mode = 'sse'
+  window.__mock.stallAfter = -1
+  window.__mock.continuationReply = ''
+  window.__mock.reply = ${JSON.stringify(DRAFT1)}
+  return true
+})()`)
+await evalJs(`location.hash = '#/stage/${bookId}/draft'; true`)
+await waitFor('.stage-head')
+await checkOverflow('主笔页-初始')
+
+const draftIdle = JSON.parse(
+  await evalJs(`JSON.stringify({
+    head: (document.querySelector('.stage-head__name') || {}).textContent || '',
+    meta: (document.querySelector('.stage-head__meta') || {}).textContent || '',
+    buttons: [...document.querySelectorAll('.bottom-bar .btn')].map((n) => n.textContent.trim()),
+    placeholder: !!document.querySelector('.ai-placeholder'),
+  })`)
+)
+console.log('  初始：', JSON.stringify(draftIdle))
+if (!draftIdle.head.includes('主笔创作')) problems.push('主笔页标题不对：' + draftIdle.head)
+if (!draftIdle.buttons.some((b) => b.includes('让主笔写第 1 章'))) {
+  problems.push('主笔页没有「让主笔写第 1 章」按钮：' + draftIdle.buttons.join('/'))
+}
+if (!draftIdle.placeholder) problems.push('主笔页没有空态引导')
+await shot('14-draft-idle')
+
+await clickBottom('让主笔写')
+await waitFor('.ai-bar--live')
+
+/* 正在写的时候，界面上要能看见字 */
+await sleep(700)
+const draftLive = JSON.parse(
+  await evalJs(`JSON.stringify({
+    bar: (document.querySelector('.ai-bar--live') || {}).textContent || '',
+    len: ((document.querySelector('.ai-stream') || {}).textContent || '').length,
+  })`)
+)
+console.log('  写的过程中：', JSON.stringify(draftLive))
+if (!draftLive.bar.includes('正在写')) problems.push('主笔跑的时候没有「正在写」状态条')
+if (draftLive.len < 20) problems.push('主笔跑的时候看不到流式的字')
+await shot('15-draft-streaming')
+
+await waitForText('.bottom-bar .btn', '收下这章初稿', 40000)
+
+/* ★ 九层上下文一层都不能少 */
+const draftCall = JSON.parse(
+  await evalJs(`(() => {
+    const call = window.__mock.calls[window.__mock.calls.length - 1]
+    const messages = (call.body && call.body.messages) || []
+    const all = messages.map((m) => m.content).join('\\n')
+    return JSON.stringify({
+      system: messages.some((m) => m.role === 'system' && m.content.includes('主笔')),
+      model: call.body.model,
+      outline: all.includes('【全书大纲】') && all.includes('核心设定'),
+      volumePlan: all.includes('【本卷规划】') && all.includes('卷末钩子'),
+      cards: all.includes('【人物档案】') && all.includes('左撇子'),
+      recap: all.includes('【前情提要】'),
+      tail: all.includes('【上一章结尾】') && all.includes('这是全书第一章'),
+      foreshadow: all.includes('【未回收伏笔】') && all.includes('茶水间'),
+      plan: all.includes('【本章细纲】') && all.includes('时间地点：周一上午'),
+      rules: all.includes('【写作要求】') && all.includes('2000 字左右'),
+    })
+  })()`)
+)
+console.log('  九层上下文：', JSON.stringify(draftCall))
+for (const layer of ['system', 'outline', 'volumePlan', 'cards', 'recap', 'tail', 'foreshadow', 'plan', 'rules']) {
+  if (!draftCall[layer]) problems.push(`主笔的请求里少了第 ${layer} 层上下文`)
+}
+if (draftCall.model !== 'mock-model') problems.push('主笔的请求没带上模型名')
+
+const draftReview = JSON.parse(
+  await evalJs(`JSON.stringify({
+    name: (document.querySelector('.block-card__name') || {}).value || '',
+    body: (document.querySelector('.block-card__area') || {}).value || '',
+    tag: (document.querySelector('.block-card__tag') || {}).textContent || '',
+    warn: (document.querySelector('.ai-error--soft') || {}).textContent || '',
+    buttons: [...document.querySelectorAll('.bottom-bar .btn')].map((n) => n.textContent.trim()),
+  })`)
+)
+console.log('  跑完：', JSON.stringify({ name: draftReview.name, len: draftReview.body.length, tag: draftReview.tag, warn: draftReview.warn }))
+if (draftReview.name !== '第 1 章 暗流') problems.push('没认出章节标题：' + draftReview.name)
+if (draftReview.body.includes('第 1 章 暗流')) problems.push('正文里还留着标题行')
+if (draftReview.body.includes('雨声打在玻璃上') === false) problems.push('正文内容没到齐')
+if (draftReview.warn.includes('字数')) problems.push('字数够的时候不该报字数不足')
+if (!draftReview.buttons.some((b) => b.includes('收下这章初稿'))) {
+  problems.push('跑完没有「收下这章初稿」按钮')
+}
+await checkOverflow('主笔页-跑完')
+await shot('16-draft-review')
+
+/* 只有点「收下」才落库；而且落的是初稿，不能动正文 */
+await evalJs(`(() => {
+  const area = document.querySelector('.block-card__area')
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set
+  setter.call(area, area.value + '\\n\\n（领导批注：这一段留到下一章）')
+  area.dispatchEvent(new Event('input', { bubbles: true }))
+  return true
+})()`)
+await sleep(300)
+await clickBottom('收下这章初稿')
+await waitForText('.ai-bar', '第 2 章', 20000)
+
+const afterFirst = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const chapters = await store.listChaptersInOrder(${JSON.stringify(bookId)})
+    return JSON.stringify({
+      count: chapters.length,
+      firstTitle: chapters[0] ? chapters[0].title : '',
+      firstDraft: chapters[0] ? (chapters[0].draft || '').length : 0,
+      firstContent: chapters[0] ? (chapters[0].content || '').length : 0,
+      keptNote: chapters[0] ? (chapters[0].draft || '').includes('领导批注') : false,
+      secondDraft: chapters[1] ? (chapters[1].draft || '').length : 0,
+      rows: document.querySelectorAll('.list__item').length,
+      bar: (document.querySelector('.ai-bar') || {}).textContent || '',
+    })
+  })()`)
+)
+console.log('  收下后：', JSON.stringify(afterFirst))
+if (afterFirst.count < 6) problems.push(`细纲有 6 章，书里就该有 6 章，实际 ${afterFirst.count}`)
+if (!afterFirst.firstTitle.includes('暗流')) problems.push('收下时没把章节标题改过来：' + afterFirst.firstTitle)
+if (afterFirst.firstDraft < 1000) problems.push('初稿没有落到 chapter.draft')
+if (!afterFirst.keptNote) problems.push('收下时没有保存领导改过的版本')
+if (afterFirst.firstContent !== 0) problems.push('★ 初稿不该进正文，正文却非空了')
+if (afterFirst.secondDraft !== 0) problems.push('初稿串到别的章去了')
+if (!afterFirst.bar.includes('第 2 章')) problems.push('收下后没有自动跳到下一章：' + afterFirst.bar)
+if (afterFirst.rows !== 6) problems.push(`应当列出 6 章有细纲的章节，实际 ${afterFirst.rows}`)
+await checkOverflow('主笔页-收下后')
+await shot('17-draft-accepted')
+
+/* 第 2 章：故意给一份太短的稿子，要提示字数不足；顺带验证上一章结尾带的是第 1 章初稿 */
+const SHORT2 = '第 2 章 名单\n\n他坐下来，什么也没说。'
+await evalJs(`window.__mock.reply = ${JSON.stringify(SHORT2)}; true`)
+await clickBottom('让主笔写')
+await waitForText('.bottom-bar .btn', '收下这章初稿', 40000)
+
+const secondChapter = JSON.parse(
+  await evalJs(`(() => {
+    const call = window.__mock.calls[window.__mock.calls.length - 1]
+    const all = ((call.body && call.body.messages) || []).map((m) => m.content).join('\\n')
+    return JSON.stringify({
+      tailFromChapter1: all.includes('雨声打在玻璃上'),
+      ownPlan: all.includes('时间地点：第三天下午'),
+      warn: (document.querySelector('.ai-error--soft') || {}).textContent || '',
+      tag: (document.querySelector('.block-card__tag') || {}).textContent || '',
+    })
+  })()`)
+)
+console.log('  第 2 章：', JSON.stringify(secondChapter))
+if (!secondChapter.tailFromChapter1) problems.push('第 2 章的「上一章结尾」没用上第 1 章的初稿')
+if (!secondChapter.ownPlan) problems.push('第 2 章没有带自己那一章的细纲')
+if (!secondChapter.warn.includes('字数')) problems.push('初稿字数差太多时没有提示')
+await shot('18-draft-too-short')
+
+/* 短稿也收下，好让后面几章各跑各的 */
+await clickBottom('收下这章初稿')
+await waitForText('.ai-bar', '第 3 章', 20000)
+
+/* 第 3 章：断线续跑（手机端最长的一章，最可能被掐断） */
+await evalJs(`(() => {
+  window.__mock.reply = ${JSON.stringify(DRAFT3)}
+  window.__mock.continuationReply = ${JSON.stringify(DRAFT3.slice(300))}
+  window.__mock.stallAfter = 6
+  return true
+})()`)
+await clickBottom('让主笔写')
+await waitFor('.ai-bar--live')
+await waitForText('.ai-bar--live', '已收到', 20000)
+await sleep(900)
+
+const draftJobId = await evalJs(`(async () => {
+  const jobs = await import('/src/lib/jobs.ts')
+  const job = await jobs.findJob(${JSON.stringify(bookId)}, 'draft', 3)
+  return job ? job.id : ''
+})()`)
+console.log('  第 3 章作业 id =', draftJobId)
+if (!draftJobId) problems.push('第 3 章没有建出作业')
+
+await evalJs(`window.__byText('.ai-bar--live .mini', '停下').click(); true`)
+await sleep(900)
+await waitForText('.bottom-bar .btn', '接着写', 20000)
+
+const draftPaused = JSON.parse(
+  await evalJs(`(async () => {
+    const jobs = await import('/src/lib/jobs.ts')
+    const job = await jobs.findJob(${JSON.stringify(bookId)}, 'draft', 3)
+    const runner = await import('/src/lib/runner.ts')
+    return JSON.stringify({
+      status: job ? job.status : 'none',
+      kept: job ? job.output.length : 0,
+      running: runner.isRunning(${JSON.stringify(draftJobId)}),
+      buttons: [...document.querySelectorAll('.bottom-bar .btn')].map((n) => n.textContent.trim()),
+    })
+  })()`)
+)
+console.log('  停下后：', JSON.stringify(draftPaused))
+if (draftPaused.running) problems.push('主笔页的「停下」没有真的把请求中止掉')
+if (draftPaused.status !== 'paused') problems.push(`主笔停下后状态应当是 paused，实际 ${draftPaused.status}`)
+if (draftPaused.kept < 10) problems.push('主笔停下后已经收到的内容没有留着')
+if (!draftPaused.buttons.some((b) => b.includes('接着写'))) problems.push('主笔停下后没有「接着写」按钮')
+await checkOverflow('主笔页-停下后')
+await shot('19-draft-paused')
+
+await evalJs(`window.__mock.stallAfter = -1; true`)
+await clickBottom('接着写')
+await waitForText('.bottom-bar .btn', '收下这章初稿', 40000)
+
+const draftResumed = JSON.parse(
+  await evalJs(`(() => {
+    const call = window.__mock.calls[window.__mock.calls.length - 1]
+    const messages = (call.body && call.body.messages) || []
+    const assistant = messages.filter((m) => m.role === 'assistant')
+    const body = (document.querySelector('.block-card__area') || {}).value || ''
+    return JSON.stringify({
+      assistantCount: assistant.length,
+      carried: assistant.length > 0 ? assistant[0].content.length : 0,
+      bodyLen: body.length,
+      complete: body.includes('桌上的名单被灯光照得发白'),
+      name: (document.querySelector('.block-card__name') || {}).value || '',
+    })
+  })()`)
+)
+console.log('  接着写完：', JSON.stringify(draftResumed))
+if (draftResumed.assistantCount !== 1) problems.push('主笔续写请求里没有把半截内容当成 assistant 消息')
+if (draftResumed.carried < 10) problems.push('主笔续写请求里带的半截内容是空的')
+if (!draftResumed.complete) problems.push('主笔接着写完之后正文不完整')
+if (!draftResumed.name.includes('停车场')) problems.push('续写后标题不对：' + draftResumed.name)
+await shot('20-draft-resumed')
+
+await clickBottom('收下这章初稿')
+await waitForText('.ai-bar', '第 4 章', 20000)
+
+/* 第 4 章：AI 写错章号时要拦一下（不然会存到别的章上） */
+await evalJs(`window.__mock.reply = ${JSON.stringify('第 9 章 错的章号\n\n他坐下来，什么也没说。')}; true`)
+await clickBottom('让主笔写')
+await waitForText('.bottom-bar .btn', '收下这章初稿', 40000)
+
+const wrongNo = await evalJs(`(document.querySelector('.ai-error--soft') || {}).textContent || ''`)
+console.log('  章号对不上提示：', JSON.stringify(wrongNo))
+if (!wrongNo.includes('章号对不上')) problems.push('AI 写错章号时没有提示')
+await shot('21-draft-wrong-chapter')
+
+/* 到这一步为止，正文一个字都不该被 AI 动过 */
+const bodyUntouched = await evalJs(`(async () => {
+  const store = await import('/src/lib/store.ts')
+  const chapters = await store.listChaptersInOrder(${JSON.stringify(bookId)})
+  return chapters.filter((c) => (c.content || '').trim().length > 0).length
+})()`)
+console.log('  有正文的章节数 =', bodyUntouched)
+if (bodyUntouched !== 0) problems.push('★ 主笔环节不该往正文里写任何东西')
+
+/* ---------------------------------------------------------- 深色下的主笔页 */
+
+console.log('\n【8】深色下的主笔创作页（模拟安卓「自动深色」）')
+
+/* 回到干净状态：第 1 章有初稿，「保存下来的初稿」那一版要看得清 */
+await evalJs(`location.hash = '#/book/${bookId}'; true`)
+await waitFor('.pipeline')
+await evalJs(`location.hash = '#/stage/${bookId}/draft'; true`)
+await waitFor('.stage-head')
+await evalJs(`(() => {
+  const item = [...document.querySelectorAll('.list__item')].find((n) => n.textContent.includes('第 1 章'))
+  if (item) item.click()
+  return true
+})()`)
+await waitFor('.block-card__name')
+
+await send('Emulation.setAutoDarkModeOverride', { enabled: true })
+await evalJs(`(async () => {
+  const theme = await import('/src/lib/theme.ts')
+  theme.applyThemeToDocument('dark')
+  theme.rememberTheme('dark')
+  return true
+})()`)
+await sleep(400)
+
+const darkDraft = JSON.parse(
+  await evalJs(`(() => {
+    const rgb = (c) => (c.match(/\\d+/g) || []).slice(0, 3).map(Number)
+    return JSON.stringify({
+      name: rgb(getComputedStyle(document.querySelector('.block-card__name')).color),
+      body: rgb(getComputedStyle(document.querySelector('.block-card__area')).color),
+      card: rgb(getComputedStyle(document.querySelector('.block-card')).backgroundColor),
+      hint: rgb(getComputedStyle(document.querySelector('.hint-box')).color),
+      scheme: document.documentElement.style.colorScheme,
+      bodyLen: (document.querySelector('.block-card__area') || {}).value.length,
+    })
+  })()`)
+)
+console.log('  主笔页深色：', JSON.stringify(darkDraft))
+if (darkDraft.bodyLen < 500) problems.push('深色检查时没读到初稿，这条检查无效')
+if (darkDraft.name[0] < 150) problems.push(`深色下初稿标题太暗（rgb(${darkDraft.name})）`)
+if (darkDraft.body[0] < 150) problems.push(`深色下初稿正文太暗（rgb(${darkDraft.body})）`)
+if (darkDraft.card[0] > 80) problems.push(`深色下初稿卡片不够深（rgb(${darkDraft.card})）`)
+if (darkDraft.hint[0] < 80) problems.push(`深色下主笔页说明字太暗（rgb(${darkDraft.hint})）`)
+/* ★ 声明了 color-scheme 才不会被安卓浏览器自己压暗（v0.2.2 那个大坑）。
+   注意浏览器会把 `only dark` 规范化成 `dark only`，所以只查关键词，别比字面量。 */
+if (!(darkDraft.scheme.includes('dark') && darkDraft.scheme.includes('only'))) {
+  problems.push('深色下没有声明 color-scheme，安卓会自动压暗：' + JSON.stringify(darkDraft.scheme))
+}
+await checkOverflow('主笔页-深色')
+await shot('22-draft-dark')
+
+await send('Emulation.setAutoDarkModeOverride', { enabled: false })
+await evalJs(`(async () => {
+  const theme = await import('/src/lib/theme.ts')
+  theme.applyThemeToDocument('light')
+  theme.rememberTheme('light')
+  return true
+})()`)
+
 /* ---------------------------------------------------------- 收尾 */
 
 console.log('\n===== 运行时错误 =====')

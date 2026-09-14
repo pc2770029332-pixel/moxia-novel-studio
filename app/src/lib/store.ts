@@ -195,6 +195,73 @@ export async function listChapters(bookId: string): Promise<Chapter[]> {
   return chapters.sort((a, b) => a.order - b.order)
 }
 
+/**
+ * 按真实阅读顺序排好章节：先比卷序，再比卷内序。
+ *
+ * **章节号 = 这个数组的下标 + 1**，全 App 统一按这个口径算（AI 的细纲、作业、进度指针
+ * 用的都是这个章号）。注意 `listChapters` 只按卷内 order 排，多卷时会串，
+ * 要章号就一定用这个。
+ */
+export async function listChaptersInOrder(bookId: string): Promise<Chapter[]> {
+  const [chapters, volumes] = await Promise.all([listChapters(bookId), listVolumes(bookId)])
+  const volumeOrder = new Map(volumes.map((volume) => [volume.id, volume.order]))
+  return [...chapters].sort((a, b) => {
+    const va = volumeOrder.get(a.volumeId) ?? 0
+    const vb = volumeOrder.get(b.volumeId) ?? 0
+    return va - vb || a.order - b.order
+  })
+}
+
+/**
+ * 取第 N 章（N 从 1 起，按阅读顺序数）。书里不够就补出来。
+ *
+ * 新建的书只有一章，但 AI 主笔可能已经排到第 7 章了。没有这个函数就会出现
+ * 「AI 写好了却没地方存」。补出来的章放在最后一卷，标题就写「第 N 章」。
+ */
+export async function ensureChapterAt(bookId: string, chapterNo: number): Promise<Chapter | undefined> {
+  if (!Number.isFinite(chapterNo) || chapterNo < 1) return undefined
+  const ordered = await listChaptersInOrder(bookId)
+  if (ordered.length >= chapterNo) return ordered[chapterNo - 1]
+
+  let volumes = await listVolumes(bookId)
+  if (volumes.length === 0) volumes = [await createVolume(bookId, '第一卷')]
+  const volume = volumes[volumes.length - 1]
+  const inVolume = (await listChapters(bookId)).filter((c) => c.volumeId === volume.id)
+
+  let last = ordered[ordered.length - 1]
+  for (let no = ordered.length + 1; no <= chapterNo; no += 1) {
+    const chapter: Chapter = {
+      id: uid(),
+      bookId,
+      volumeId: volume.id,
+      title: `第 ${no} 章`,
+      content: '',
+      summary: '',
+      order: inVolume.length + (no - ordered.length - 1),
+      updatedAt: Date.now(),
+      chars: 0,
+    }
+    await idb.putOne('chapters', chapter)
+    last = chapter
+  }
+  const total = (await listChapters(bookId)).length
+  await patchBook(bookId, { chapterCount: total })
+  return last
+}
+
+/** 存 AI 写好的初稿。**不进正文**——正文要等「润色归档」那一环点过头才写。 */
+export async function saveChapterDraft(
+  id: string,
+  draft: string,
+  title?: string
+): Promise<void> {
+  const chapter = await getChapter(id)
+  if (!chapter) return
+  const next = title?.trim() ? title.trim() : chapter.title
+  await idb.putOne('chapters', { ...chapter, draft, title: next, updatedAt: Date.now() })
+  await patchBook(chapter.bookId, {})
+}
+
 export async function getChapter(id: string): Promise<Chapter | undefined> {
   return idb.getOne<Chapter>('chapters', id)
 }

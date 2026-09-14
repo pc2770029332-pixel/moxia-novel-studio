@@ -929,6 +929,10 @@ if (darkBrief.input[0] > 90) problems.push(`深色下输入框不够深（rgb(${
 await check('任务书-深色')
 await shot('14b-brief-dark')
 
+/* 主笔创作页的深色渲染放在 verify_stage 里查：那边有真数据（细纲 + 初稿）才显示得出
+   初稿卡片，而且跑在 vite 开发服务器上，能直接 import 源码。
+   这里发的是打包产物（静态服务器），源码 import 不进来。 */
+
 await send('Emulation.setAutoDarkModeOverride', { enabled: false })
 await switchTheme('跟随系统')
 

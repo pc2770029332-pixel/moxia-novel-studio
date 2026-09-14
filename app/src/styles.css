@@ -1361,6 +1361,27 @@ textarea {
   line-height: 1.8;
 }
 
+/* 主笔创作那一环：初稿的标题与正文排在同一张卡里 */
+.block-card__name {
+  display: block;
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  padding: 0 16px 6px;
+  font-size: 17px;
+  font-weight: 500;
+}
+
+/* 初稿是给人读的正文，按写作页的排版来（正文字号 / 宋体 / 行距） */
+.block-card__area--prose {
+  color: var(--text);
+  font-family: var(--editor-font-family);
+  font-size: var(--editor-font-size);
+  line-height: var(--editor-line-height);
+}
+
 /* 折叠的「看原始输出」 */
 .raw-box {
   margin: 4px 0 12px;
