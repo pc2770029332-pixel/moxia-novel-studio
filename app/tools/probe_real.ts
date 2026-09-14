@@ -125,6 +125,8 @@ async function ask(messages: ChatMessage[], label: string): Promise<Answer> {
       const now = Date.now()
       if (now - last < 3000) return
       last = now
+      /* 只在真终端里刷这一行。管道/写日志时刷会留下满屏 \r 垃圾，看不清结果 */
+      if (!process.stdout.isTTY) return
       process.stdout.write(
         `\r  ${label}… 已收到 ${countChars(full)} 字（${Math.round((now - started) / 1000)}s）` +
           (thinking > 0 ? `，思考中 ${thinking} 字` : '')
@@ -132,7 +134,7 @@ async function ask(messages: ChatMessage[], label: string): Promise<Answer> {
     },
   })
   const seconds = Math.round((Date.now() - started) / 1000)
-  process.stdout.write('\r' + ' '.repeat(78) + '\r')
+  if (process.stdout.isTTY) process.stdout.write('\r' + ' '.repeat(78) + '\r')
   return { text, seconds, reasoning: thinking }
 }
 
@@ -227,6 +229,8 @@ console.log(`成品全文落在 ${OUT_DIR}/\n`)
 
 const plans: ChapterPlan[] = []
 let failed = 0
+/** 不是硬错误、但值得领导知道的问题（比如章号写串了） */
+let warned = 0
 
 async function step<T>(label: string, work: () => Promise<T>): Promise<T | null> {
   try {
@@ -315,6 +319,13 @@ for (let chapterNo = 1; chapterNo <= wanted; chapterNo += 1) {
       `达成 ${Math.round((countChars(draft.body) / targetWords) * 100)}%`
   )
   if (!draftVerdict.ok) console.log(`      ⚠️ 安全阀会重来一次：${draftVerdict.why}`)
+  /* ★ 真实模型最常见的错就是章号写串（写成上一章或第 9 章）。
+     产品里有一条「章号对不上」的软提示专门拦它，体检也必须看这一条，
+     不然拿到一篇文笔很好但章号是别的章的稿子，还以为万事大吉。 */
+  if (draft.chapterNo > 0 && draft.chapterNo !== chapterNo) {
+    warned += 1
+    console.log(`      ⚠️ 章号对不上：要的是第 ${chapterNo} 章，它写的是第 ${draft.chapterNo} 章`) 
+  }
 
   /* 润色 */
   const polishRaw = await step(`【4】润色 第${chapterNo}章`, () =>
@@ -371,5 +382,11 @@ if (plans.length >= 2 && plans[0].memory.trim()) {
 }
 
 console.log('\n=== 结论 ===')
-console.log(failed === 0 ? '全部跑通，成品全文在 ' + OUT_DIR + '/' : `有 ${failed} 处不对`)
+if (failed > 0) {
+  console.log(`有 ${failed} 处不对`)
+} else if (warned > 0) {
+  console.log(`流程全部跑通，但有 ${warned} 处值得注意（见上面的 ⚠️）。成品全文在 ${OUT_DIR}/`)
+} else {
+  console.log('全部跑通，没有发现问题。成品全文在 ' + OUT_DIR + '/')
+}
 process.exit(failed === 0 ? 0 : 1)
