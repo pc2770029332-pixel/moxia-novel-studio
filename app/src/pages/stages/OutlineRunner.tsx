@@ -20,6 +20,7 @@ import {
   FeedbackRow,
   RunningBar,
   StageHead,
+  isFinished,
   resumeLabel,
   resumeMode,
   useStageData,
@@ -45,6 +46,10 @@ export function OutlineRunner({ bookId }: { bookId: string }) {
   const model = modelForRole(ai, 'outline')
   const saved = project?.outline.trim() ?? ''
 
+  /* 上次跑到一半、还没跑完的那份作业（见 shared.tsx 的 isFinished）。
+     有它的时候，主按钮要写「接着写」——写「开始生成」的话，领导一点就把半截内容删了重来。 */
+  const halfJob = Boolean(job && job.output && !isFinished(job))
+
   /* 进来先看看有没有上次跑到一半的 */
   useEffect(() => {
     if (!ready) return
@@ -53,11 +58,14 @@ export function OutlineRunner({ bookId }: { bookId: string }) {
       const existing = await jobs.findJob(bookId, 'outline', 0)
       if (!alive || !existing) return
       /* 跑完但还没点「收下」的，回来看必须还能看见（v0.3.10 修，原因见 DetailRunner 同款注释） */
-      if (existing.output && !existing.acceptedAt) {
+      if (existing.output && !existing.acceptedAt && isFinished(existing)) {
         setJob(existing)
         setDraft(existing.output)
         setLive(existing.output)
         setPhase('review')
+      } else if (existing.output && !existing.acceptedAt) {
+        /* 没跑完的半截：恢复成「接着写」，绝不摆成成品让领导收下（v0.3.11 修） */
+        setJob(existing)
       }
     })()
     return () => {
@@ -326,9 +334,9 @@ export function OutlineRunner({ bookId }: { bookId: string }) {
             type="button"
             className="btn btn--primary btn--block"
             disabled={busy}
-            onClick={() => void run('fresh')}
+            onClick={() => void run(halfJob ? 'continue' : 'fresh')}
           >
-            <IconPlay size={18} /> 开始生成大纲
+            <IconPlay size={18} /> {halfJob ? '接着写全书大纲' : '开始生成大纲'}
           </button>
         )}
       </div>

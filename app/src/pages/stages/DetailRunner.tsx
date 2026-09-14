@@ -20,6 +20,7 @@ import {
   FeedbackRow,
   RunningBar,
   StageHead,
+  isFinished,
   reachOf,
   resumeLabel,
   resumeMode,
@@ -57,6 +58,10 @@ export function DetailRunner({ bookId }: { bookId: string }) {
   const lastChapter = fromChapter + DETAIL_BATCH - 1
   const hasOutline = Boolean(project?.outline.trim())
 
+  /* 上次跑到一半、还没跑完的那份作业（见 shared.tsx 的 isFinished）。
+     有它的时候，主按钮要写「接着写」——写「生成」的话，领导一点就把半截内容删了重来。 */
+  const halfJob = Boolean(job && job.output && !isFinished(job))
+
   /* 上次跑到一半的，接着来 */
   useEffect(() => {
     if (!ready) return
@@ -68,7 +73,7 @@ export function DetailRunner({ bookId }: { bookId: string }) {
          只看 status 会把「跑完没收下」当成已经处理过 —— 手机上切一下应用再回来，
          成果就在界面上消失了，大按钮还会写「生成第 N 章细纲」，
          一点就把刚写好的那份删掉重跑（v0.3.10 修）。 */
-      if (existing.output && !existing.acceptedAt) {
+      if (existing.output && !existing.acceptedAt && isFinished(existing)) {
         const parsed = parseDetailOutput(existing.output, fromChapter, DETAIL_BATCH)
         setJob(existing)
         setLive(existing.output)
@@ -76,6 +81,12 @@ export function DetailRunner({ bookId }: { bookId: string }) {
         setChapterDrafts(parsed.chapters)
         setMissing(parsed.missing)
         setPhase('review')
+      } else if (existing.output && !existing.acceptedAt) {
+        /* ★ 上次跑到一半就被掐断了（刷新 / 切应用被系统回收 / 网络断在半路）。
+           这半截**不是成品**，绝不能摆成审核态让领导「收下」——
+           一收下，半截细纲就成了正式细纲（v0.3.11 修，原因见 shared.tsx 的 isFinished）。
+           恢复成「接着写」：内容还在库里，按钮走断点续写。 */
+        setJob(existing)
       }
     })()
     return () => {
@@ -436,9 +447,12 @@ export function DetailRunner({ bookId }: { bookId: string }) {
             type="button"
             className="btn btn--primary btn--block"
             disabled={busy || !hasOutline}
-            onClick={() => void run('fresh')}
+            onClick={() => void run(halfJob ? 'continue' : 'fresh')}
           >
-            <IconPlay size={18} /> 生成第 {fromChapter}–{lastChapter} 章细纲
+            <IconPlay size={18} />{' '}
+            {halfJob
+              ? `接着写第 ${fromChapter}–${lastChapter} 章细纲`
+              : `生成第 ${fromChapter}–${lastChapter} 章细纲`}
           </button>
         )}
       </div>

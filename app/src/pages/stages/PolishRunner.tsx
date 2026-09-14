@@ -32,6 +32,7 @@ import {
   FeedbackRow,
   RunningBar,
   StageHead,
+  isFinished,
   reachOf,
   resumeLabel,
   resumeMode,
@@ -114,6 +115,10 @@ export function PolishRunner({ bookId }: { bookId: string }) {
   const savedContent = current?.content ?? ''
   const savedTitle = current?.title ?? ''
 
+  /* 上次跑到一半、还没跑完的那份作业（见 shared.tsx 的 isFinished）。
+     有它的时候，主按钮要写「接着写」——写「润色」的话，领导一点就把半截稿删了重来。 */
+  const halfJob = Boolean(job && job.output && !isFinished(job))
+
   /* 不在跑也不在审的时候，框里显示的是已经归档的正文 */
   useEffect(() => {
     if (phase !== 'idle') return
@@ -129,13 +134,17 @@ export function PolishRunner({ bookId }: { bookId: string }) {
       const existing = await jobs.findJob(bookId, 'polish', chapterNo)
       if (!alive || !existing) return
       /* 跑完但还没点「收下」的，回来看必须还能看见（v0.3.10 修，原因见 DetailRunner 同款注释） */
-      if (existing.output && !existing.acceptedAt) {
+      if (existing.output && !existing.acceptedAt && isFinished(existing)) {
         const parsed = parseDraftOutput(existing.output)
         setJob(existing)
         setLive(existing.output)
         setBody(parsed.body)
         if (parsed.title) setTitleText(parsed.title)
         setPhase('review')
+      } else if (existing.output && !existing.acceptedAt) {
+        /* 没跑完的半截：恢复成「接着写」，绝不摆成成品让领导收下。
+           这一环尤其要命——收下就直接写进正文（v0.3.11 修）。 */
+        setJob(existing)
       }
     })()
     return () => {
@@ -538,9 +547,9 @@ export function PolishRunner({ bookId }: { bookId: string }) {
             type="button"
             className="btn btn--primary btn--block"
             disabled={busy || !current}
-            onClick={() => void run('fresh')}
+            onClick={() => void run(halfJob ? 'continue' : 'fresh')}
           >
-            <IconPlay size={18} /> 润色第 {chapterNo} 章
+            <IconPlay size={18} /> {halfJob ? `接着润色第 ${chapterNo} 章` : `润色第 ${chapterNo} 章`}
           </button>
         )}
       </div>

@@ -248,6 +248,32 @@ const checkOverflow = async (label) => {
   return parsed
 }
 
+/**
+ * 真的把页面刷新一遍，等它重新起来。
+ *
+ * ⚠️ 三个坑：
+ * 1. 刷新的一瞬间**执行上下文会被销毁**，这时 `Runtime.evaluate` 会报错，
+ *    所以轮询要包在 try 里，别让「还在导航」被当成「页面坏了」。
+ * 2. 刷新之后 `HELPERS`（`__check` / `__byText` / `__setValue`）**全没了**，
+ *    必须重新注入一遍，否则后面的横向溢出检查会报「不是函数」。
+ * 3. 刷新之后**假网关也重启了**（`__mock` 回到默认值、`calls` 清空），
+ *    要接着跑的话得自己把配置重设一遍。
+ */
+async function reloadPage(readySelector, timeout = 30000) {
+  await send('Page.reload', { ignoreCache: false })
+  const deadline = Date.now() + timeout
+  for (;;) {
+    await sleep(400)
+    try {
+      if (await evalJs(`!!document.querySelector(${JSON.stringify(readySelector)})`)) break
+    } catch {
+      /* 还在导航，接着等 */
+    }
+    if (Date.now() > deadline) throw new Error('刷新之后等不到元素：' + readySelector)
+  }
+  await evalJs(HELPERS)
+}
+
 /* ============================================================
    假网关
    ------------------------------------------------------------
@@ -782,8 +808,50 @@ if (!paused.buttons.some((b) => b.includes('接着写'))) problems.push('停下�
 await checkOverflow('细纲页-停下后')
 await shot('09-detail-paused')
 
+/* ★ 跑到一半的时候刷新页面。
+   （手机切应用 / 息屏 / 系统把页面回收 / 领导随手下拉刷新，都会走这条路。）
+   要害：**半截稿不是成品，绝不能摆出「收下」按钮** ——
+   一收下，半截细纲就成了正式细纲；一路跑那边更狠，安全阀只数字数，够长就自动收下了。
+   正确的样子是：主按钮写「接着写」，点下去把已经写出来的那半截续完。 */
+await reloadPage('.bottom-bar')
+const halfAfterReload = JSON.parse(
+  await evalJs(`(async () => {
+    const jobs = await import('/src/lib/jobs.ts')
+    const job = await jobs.findJob(${JSON.stringify(bookId)}, 'chapter-outline', 4)
+    return JSON.stringify({
+      status: job ? job.status : 'none',
+      kept: job ? job.output.length : 0,
+      buttons: [...document.querySelectorAll('.bottom-bar .btn')].map((n) => n.textContent.trim()),
+      primary: (document.querySelector('.bottom-bar .btn--primary') || {}).textContent || '',
+    })
+  })()`)
+)
+console.log('  跑到一半刷新之后：', JSON.stringify(halfAfterReload))
+if (halfAfterReload.status !== 'paused') {
+  problems.push(`刷新不该改变作业状态（期望 paused，实际 ${halfAfterReload.status}）`)
+}
+if (halfAfterReload.kept < 10) problems.push('刷新之后已经写出来的那半截没了')
+if (halfAfterReload.buttons.some((b) => b.includes('收下'))) {
+  problems.push('★ 跑到一半刷新回来，半截细纲被摆成了「收下」——一收下就成了正式细纲')
+}
+if (!halfAfterReload.primary.includes('接着写')) {
+  problems.push(
+    '★ 跑到一半刷新回来，主按钮不是「接着写」，等于只能从头再来（现在写着「' +
+      halfAfterReload.primary +
+      '」）'
+  )
+}
+await checkOverflow('细纲页-跑到一半刷新')
+await shot('09b-detail-half-after-reload')
+
 /* 接着跑：要把半截内容带给模型，并且最后能拼成完整的一份 */
-await evalJs(`window.__mock.stallAfter = -1; true`)
+await evalJs(`(() => {
+  /* 刷新之后假网关也跟着重启了，要接着跑就得把配置重设一遍 */
+  window.__mock.reply = ${JSON.stringify(DETAIL_REPLY)}
+  window.__mock.continuationReply = ${JSON.stringify(DETAIL_REPLY.slice(270))}
+  window.__mock.stallAfter = -1
+  return true
+})()`)
 await clickBottom('接着写')
 await waitFor('.block-card', 40000)
 
@@ -1880,6 +1948,55 @@ if (!settledState.waiting) problems.push('★ 细开关设了要审，却没有�
 if (!stepped.title.includes('点头')) problems.push('停下等审核时横幅标题没说明白：' + stepped.title)
 if (!settledState.note.includes('收下')) problems.push('停下等审核时没告诉领导该怎么继续：' + settledState.note)
 await shot('39-auto-waiting-review')
+
+/* ★ 停在审核点的时候刷新页面。
+   （手机切应用 / 息屏 / 系统回收页面，都会走这条路。）
+   刷新之后必须**接着等**：横幅还在、还是「到你点头了」、步数不倒退、
+   收下按钮和刚跑好的内容都在。否则领导一刷新就白跑一场。 */
+const beforeReloadAuto = await autoState()
+const beforeReloadHash = await evalJs('location.hash')
+await reloadPage('.auto-banner')
+const afterReload = JSON.parse(
+  await evalJs(`JSON.stringify({
+    hash: location.hash,
+    title: (document.querySelector('.auto-banner__title') || {}).textContent || '',
+    banner: (document.querySelector('.auto-banner') || {}).textContent || '',
+    paused: !!document.querySelector('.auto-banner .mini'),
+    primary: (document.querySelector('.bottom-bar .btn--primary') || {}).textContent || '',
+    body: (document.querySelector('.block-card__area') || {}).value || '',
+    stream: [...document.querySelectorAll('.ai-stream')].map((n) => n.textContent || '').join(''),
+  })`)
+)
+const afterReloadAuto = await autoState()
+console.log(
+  '  审核点刷新之后：',
+  JSON.stringify({ auto: afterReloadAuto, hash: afterReload.hash, primary: afterReload.primary })
+)
+if (!afterReloadAuto.active || !afterReloadAuto.waiting) {
+  problems.push('★ 停在审核点时刷新页面，一路跑就丢了：' + JSON.stringify(afterReloadAuto))
+}
+if (afterReloadAuto.steps !== beforeReloadAuto.steps) {
+  problems.push(`刷新之后步数倒退了（刷新前 ${beforeReloadAuto.steps}，刷新后 ${afterReloadAuto.steps}）`)
+}
+if (
+  afterReloadAuto.stage !== beforeReloadAuto.stage ||
+  afterReloadAuto.chapterNo !== beforeReloadAuto.chapterNo
+) {
+  problems.push('刷新之后一路跑不知道自己停在哪儿了：' + JSON.stringify(afterReloadAuto))
+}
+if (afterReload.hash !== beforeReloadHash) {
+  problems.push(`刷新之后跳到别处去了（${beforeReloadHash} → ${afterReload.hash}）`)
+}
+if (!afterReload.title.includes('点头')) problems.push('刷新之后横幅不再说「等你点头」了：' + afterReload.title)
+if (!afterReload.paused) problems.push('刷新之后横幅上的暂停按钮没了')
+if (!/收下|归档/.test(afterReload.primary)) {
+  problems.push('★ 刷新之后「收下」按钮没了，刚跑好的东西收不了，等于白跑（现在写着「' + afterReload.primary + '」）')
+}
+if (!(afterReload.body.trim() || afterReload.stream.trim())) {
+  problems.push('★ 刷新之后刚跑好的内容不见了')
+}
+await checkOverflow('环节页-审核点刷新')
+await shot('39b-auto-after-reload')
 
 /* ★ 暂停：按了就得马上停 */
 await evalJs(`(() => {

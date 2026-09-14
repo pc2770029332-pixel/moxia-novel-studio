@@ -116,20 +116,37 @@ export function AutoArea({
 /* ------------------------------------------------------------ 一路跑 / 退回重写 */
 
 /**
+ * 这份作业**跑完了没有** —— 也就是「它算不算一份成品」。
+ *
+ * 只有 `status === 'done'` 才算。因为 `runner.ts` 是把状态和内容**一起**落库的：
+ * 跑完的那一刻状态就写成 `done` 了，所以「有内容、但状态还停在 `running`」
+ * 只可能是一种情况——**上次跑到一半被掐断了**（刷新 / 切应用被系统回收 /
+ * 网络断在半路）。`paused` / `error` 同理，都是「没跑完」。
+ *
+ * ⚠️ **绝不要只看「有没有内容」（`job.output`）**：内容每 0.5 秒就写回库一次，
+ * 半截稿照样有内容。把半截稿当成成品摆出来，领导一点「收下」它就成了定稿；
+ * 一路跑那边更危险——安全阀只数字数，够长就直接自动收下，
+ * **正文就这么被截断了**（v0.3.11 修）。
+ */
+export function isFinished(job: AiJob): boolean {
+  return job.status === 'done'
+}
+
+/**
  * 「接着写」还是「重跑」。
  *
- * 只有**断了**（暂停 / 出错）才该说「接着写」——那才是把半截稿子续下去。
- * 跑完了还写「接着写」，领导一点就会在已经写完的正文后面又续一截，
- * 越接越乱（v0.3.6 之前五个环节都是这么写的，这一步顺手改掉）。
+ * 只要**没跑完**（running / paused / error）就该说「接着写」——那才是把半截稿子续下去。
+ * 跑完了还写「接着写」，领导一点就会在已经写完的正文后面又续一截，越接越乱
+ * （v0.3.6 之前五个环节都是这么写的，那一步顺手改掉；v0.3.11 把 `running` 补进来）。
  */
 export function resumeLabel(job: AiJob | null): string {
   if (!job || !job.output) return '重跑'
-  return job.status === 'paused' || job.status === 'error' ? '接着写' : '重跑'
+  return isFinished(job) ? '重跑' : '接着写'
 }
 
 export function resumeMode(job: AiJob | null): 'continue' | 'restart' {
   if (!job || !job.output) return 'restart'
-  return job.status === 'paused' || job.status === 'error' ? 'continue' : 'restart'
+  return isFinished(job) ? 'restart' : 'continue'
 }
 
 /**

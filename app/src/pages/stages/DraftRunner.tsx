@@ -20,6 +20,7 @@ import {
   FeedbackRow,
   RunningBar,
   StageHead,
+  isFinished,
   reachOf,
   resumeLabel,
   resumeMode,
@@ -133,6 +134,10 @@ export function DraftRunner({ bookId }: { bookId: string }) {
   const savedDraft = current?.draft ?? ''
   const currentTitle = current?.title ?? ''
 
+  /* 上次跑到一半、还没跑完的那份作业（见 shared.tsx 的 isFinished）。
+     有它的时候，主按钮要写「接着写」——写「让主笔写」的话，领导一点就把半截初稿删了重来。 */
+  const halfJob = Boolean(job && job.output && !isFinished(job))
+
   /* 上一章的正文优先用定稿；还没定稿就用初稿，保证语气接得上 */
   const previousText = useMemo(() => {
     if (chapterNo <= 1) return ''
@@ -157,7 +162,7 @@ export function DraftRunner({ bookId }: { bookId: string }) {
       const existing = await jobs.findJob(bookId, 'draft', chapterNo)
       if (!alive || !existing) return
       /* 跑完但还没点「收下」的，回来看必须还能看见（v0.3.10 修，原因见 DetailRunner 同款注释） */
-      if (existing.output && !existing.acceptedAt) {
+      if (existing.output && !existing.acceptedAt && isFinished(existing)) {
         const parsed = parseDraftOutput(existing.output)
         setJob(existing)
         setLive(existing.output)
@@ -165,6 +170,9 @@ export function DraftRunner({ bookId }: { bookId: string }) {
         setWrittenNo(parsed.chapterNo)
         if (parsed.title) setTitleText(parsed.title)
         setPhase('review')
+      } else if (existing.output && !existing.acceptedAt) {
+        /* 没跑完的半截：恢复成「接着写」，绝不摆成成品让领导收下（v0.3.11 修） */
+        setJob(existing)
       }
     })()
     return () => {
@@ -596,7 +604,7 @@ export function DraftRunner({ bookId }: { bookId: string }) {
             type="button"
             className="btn btn--primary btn--block"
             disabled={busy || !current || !hasOutline}
-            onClick={() => void run('fresh')}
+            onClick={() => void run(halfJob ? 'continue' : 'fresh')}
           >
             {/* 章节还没读回来时 chapterNo 是 0，别让按钮写「第 0 章」。
                 区分「还没读完」和「真没得写」，不然没有细纲时会一直说正在读取。 */}
@@ -604,7 +612,9 @@ export function DraftRunner({ bookId }: { bookId: string }) {
             {chaptersPending
               ? '正在读取…'
               : current
-                ? `让主笔写第 ${chapterNo} 章`
+                ? halfJob
+                  ? `接着写第 ${chapterNo} 章`
+                  : `让主笔写第 ${chapterNo} 章`
                 : '还没有可写的章'}
           </button>
         )}

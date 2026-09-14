@@ -33,6 +33,7 @@ import {
   FeedbackRow,
   RunningBar,
   StageHead,
+  isFinished,
   reachOf,
   resumeLabel,
   resumeMode,
@@ -108,6 +109,10 @@ export function MemoryRunner({ bookId }: { bookId: string }) {
   const currentContent = current?.content ?? ''
   const savedMemory = current?.memory ?? ''
 
+  /* 上次跑到一半、还没跑完的那份作业（见 shared.tsx 的 isFinished）。
+     有它的时候，主按钮要写「接着写」——写「记下」的话，领导一点就把半截卡删了重来。 */
+  const halfJob = Boolean(job && job.output && !isFinished(job))
+
   /* 不在跑也不在审的时候，框里显示的是已经收下的那张卡 */
   useEffect(() => {
     if (phase !== 'idle') return
@@ -122,11 +127,14 @@ export function MemoryRunner({ bookId }: { bookId: string }) {
       const existing = await jobs.findJob(bookId, 'memory', chapterNo)
       if (!alive || !existing) return
       /* 跑完但还没点「收下」的，回来看必须还能看见（v0.3.10 修，原因见 DetailRunner 同款注释） */
-      if (existing.output && !existing.acceptedAt) {
+      if (existing.output && !existing.acceptedAt && isFinished(existing)) {
         setJob(existing)
         setLive(existing.output)
         setCard(parseMemoryOutput(existing.output))
         setPhase('review')
+      } else if (existing.output && !existing.acceptedAt) {
+        /* 没跑完的半截：恢复成「接着写」，绝不摆成成品让领导收下（v0.3.11 修） */
+        setJob(existing)
       }
     })()
     return () => {
@@ -486,9 +494,9 @@ export function MemoryRunner({ bookId }: { bookId: string }) {
             type="button"
             className="btn btn--primary btn--block"
             disabled={busy || !current}
-            onClick={() => void run('fresh')}
+            onClick={() => void run(halfJob ? 'continue' : 'fresh')}
           >
-            <IconPlay size={18} /> 记下第 {chapterNo} 章
+            <IconPlay size={18} /> {halfJob ? `接着记第 ${chapterNo} 章` : `记下第 ${chapterNo} 章`}
           </button>
         )}
       </div>
