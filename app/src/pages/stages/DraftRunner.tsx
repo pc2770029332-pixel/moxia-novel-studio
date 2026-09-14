@@ -1,0 +1,534 @@
+/** 主笔创作环节（每章一次）。按九层上下文写初稿，**初稿不进正文**。 */
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { TopBar } from '../../components/ui'
+import { IconBack, IconPlay, IconSpark, IconStop } from '../../components/icons'
+import * as store from '../../lib/store'
+import * as jobs from '../../lib/jobs'
+import { abortJob, continueJob, runJob } from '../../lib/runner'
+import { describeAiError, type ChatMessage } from '../../lib/ai'
+import { isAiReady, modelForRole, useAiConfig } from '../../lib/aiConfig'
+import { buildDraftMessages, draftShortfall, parseDraftOutput, targetWordsOf } from '../../lib/prompts'
+import { navigate } from '../../lib/router'
+import { countChars, errorMessage } from '../../lib/text'
+import { toast } from '../../lib/toast'
+import type { AiJob, Chapter } from '../../lib/types'
+import { AiNotice, AutoArea, RunningBar, StageHead, reachOf, useStageData, useThrottledPaint, type Phase } from './shared'
+
+/* ------------------------------------------------------------ 主笔创作 */
+
+interface DraftTarget {
+  chapterNo: number
+  outline: string
+  title: string
+  /** 已经收下的初稿 */
+  draft: string
+  /** 已经定稿的正文 */
+  content: string
+}
+
+export function DraftRunner({ bookId }: { bookId: string }) {
+  const ai = useAiConfig()
+  const { book, project, cards, plans, ready, reload } = useStageData(bookId)
+  const paint = useThrottledPaint()
+
+  const [chapters, setChapters] = useState<Chapter[]>([])
+  const [chapterNo, setChapterNo] = useState(0)
+  const [phase, setPhase] = useState<Phase>('idle')
+  const [live, setLive] = useState('')
+  const [body, setBody] = useState('')
+  const [titleText, setTitleText] = useState('')
+  const [writtenNo, setWrittenNo] = useState(0)
+  const [job, setJob] = useState<AiJob | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  const model = modelForRole(ai, 'writer')
+  const hasOutline = Boolean(project?.outline.trim())
+  const outlineReach = reachOf(plans)
+
+  /* 细纲定到第 N 章了，书里就该有这 N 章；没有的补出来，否则初稿没地方存 */
+  const loadChapters = useCallback(async () => {
+    if (outlineReach > 0) await store.ensureChapterAt(bookId, outlineReach)
+    const list = await store.listChaptersInOrder(bookId)
+    setChapters(list)
+    return list
+  }, [bookId, outlineReach])
+
+  useEffect(() => {
+    if (!ready) return
+    void loadChapters()
+  }, [ready, loadChapters])
+
+  const targets = useMemo<DraftTarget[]>(
+    () =>
+      plans
+        .filter((plan) => plan.outline.trim())
+        .sort((a, b) => a.chapterNo - b.chapterNo)
+        .map((plan) => {
+          const chapter = chapters[plan.chapterNo - 1]
+          return {
+            chapterNo: plan.chapterNo,
+            outline: plan.outline,
+            title: chapter?.title ?? `第 ${plan.chapterNo} 章`,
+            draft: chapter?.draft ?? '',
+            content: chapter?.content ?? '',
+          }
+        }),
+    [plans, chapters]
+  )
+
+  /* 默认停在「第一个还没写的章」；没有就停在最后一章 */
+  useEffect(() => {
+    if (targets.length === 0) return
+    if (targets.some((item) => item.chapterNo === chapterNo)) return
+    const pending = targets.find((item) => !item.draft.trim() && !item.content.trim())
+    setChapterNo((pending ?? targets[targets.length - 1]).chapterNo)
+  }, [targets, chapterNo])
+
+  const current = targets.find((item) => item.chapterNo === chapterNo)
+  const savedDraft = current?.draft ?? ''
+  const currentTitle = current?.title ?? ''
+
+  /* 上一章的正文优先用定稿；还没定稿就用初稿，保证语气接得上 */
+  const previousText = useMemo(() => {
+    if (chapterNo <= 1) return ''
+    const previous = chapters[chapterNo - 2]
+    if (!previous) return ''
+    return previous.content.trim() || previous.draft || ''
+  }, [chapters, chapterNo])
+
+  const messages = useMemo<ChatMessage[]>(
+    () =>
+      project
+        ? buildDraftMessages({ project, cards, plans, chapterNo, previousText })
+        : [],
+    [project, cards, plans, chapterNo, previousText]
+  )
+
+  /* 不在跑也不在审的时候，框里显示的就是已经收下的那份 */
+  useEffect(() => {
+    if (phase !== 'idle') return
+    setBody(savedDraft)
+    setTitleText(currentTitle)
+    setWrittenNo(0)
+  }, [phase, chapterNo, savedDraft, currentTitle])
+
+  /* 进来先看看有没有上次跑到一半的 */
+  useEffect(() => {
+    if (!ready || chapterNo === 0) return
+    let alive = true
+    void (async () => {
+      const existing = await jobs.findJob(bookId, 'draft', chapterNo)
+      if (!alive || !existing) return
+      if (existing.output && existing.status !== 'done') {
+        const parsed = parseDraftOutput(existing.output)
+        setJob(existing)
+        setLive(existing.output)
+        setBody(parsed.body)
+        setWrittenNo(parsed.chapterNo)
+        if (parsed.title) setTitleText(parsed.title)
+        setPhase('review')
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [bookId, ready, chapterNo])
+
+  const run = async (mode: 'fresh' | 'continue' | 'restart') => {
+    if (!project || !current || busy) return
+    if (!hasOutline) {
+      toast('先把全书大纲跑了，主笔才知道整本要写什么')
+      return
+    }
+    if (!isAiReady(ai)) {
+      toast('先去设置里配好网关和密钥')
+      return
+    }
+    if (!model) {
+      toast('这一环还没指定模型，去设置里挑一个')
+      return
+    }
+    setBusy(true)
+    setError('')
+    setPhase('running')
+    setLive('')
+    try {
+      const userText = messages.find((message) => message.role === 'user')?.content ?? ''
+      let target = job
+      if (mode === 'fresh' || !target) {
+        const old = await jobs.findJob(bookId, 'draft', chapterNo)
+        if (old) await jobs.deleteJob(old.id)
+        target = await jobs.createJob({
+          bookId,
+          kind: 'draft',
+          chapterNo,
+          span: 1,
+          prompt: userText,
+          model,
+        })
+      } else if (mode === 'restart') {
+        await jobs.patchJob(target.id, { output: '', error: '' })
+        target = { ...target, output: '', error: '' }
+      }
+      setJob(target)
+
+      const onUpdate = (updated: AiJob) => {
+        const next = paint(updated.output)
+        if (next !== undefined) setLive(next)
+      }
+      const finished =
+        mode === 'continue' && target.output
+          ? await continueJob(target, ai, messages, onUpdate)
+          : await runJob({ job: target, config: ai, messages, onUpdate })
+
+      setLive(finished.output)
+      const parsed = parseDraftOutput(finished.output)
+      setBody(parsed.body)
+      setWrittenNo(parsed.chapterNo)
+      if (parsed.title) setTitleText(parsed.title)
+      setPhase('review')
+      setJob(finished)
+      setError(finished.status === 'error' ? finished.error : '')
+      if (finished.status === 'done') {
+        setWrittenNo(parsed.chapterNo)
+        toast(`第 ${chapterNo} 章初稿写好了，看看行不行`)
+      }
+    } catch (caught) {
+      setError(describeAiError(caught))
+      setPhase('review')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const stop = () => {
+    if (job) abortJob(job.id)
+  }
+
+  /** 收下初稿：写进 chapter.draft，**不进正文**——正文要等「润色归档」点过头 */
+  const accept = async () => {
+    if (!project || !current || busy) return
+    if (!body.trim()) {
+      toast('正文是空的，收下也没用')
+      return
+    }
+    setBusy(true)
+    try {
+      const chapter = await store.ensureChapterAt(bookId, chapterNo)
+      if (!chapter) {
+        toast('找不到这一章')
+        return
+      }
+      await store.saveChapterDraft(chapter.id, body.trim(), titleText.trim())
+      if (job) await jobs.patchJob(job.id, { status: 'done' })
+      toast(`第 ${chapterNo} 章初稿已收下（还没进正文，要等润色归档）`)
+
+      const list = await loadChapters()
+      await reload()
+
+      /* 收下之后自动跳到下一章还没写的 */
+      const pending = plans
+        .filter((plan) => plan.outline.trim())
+        .sort((a, b) => a.chapterNo - b.chapterNo)
+        .find((plan) => {
+          const one = list[plan.chapterNo - 1]
+          return !(one?.draft ?? '').trim() && !(one?.content ?? '').trim()
+        })
+      setPhase('idle')
+      setJob(null)
+      setLive('')
+      if (pending && pending.chapterNo !== chapterNo) setChapterNo(pending.chapterNo)
+    } catch (caught) {
+      toast('保存失败：' + errorMessage(caught))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const selectChapter = (no: number) => {
+    if (phase === 'running' || no === chapterNo) return
+    setPhase('idle')
+    setJob(null)
+    setLive('')
+    setError('')
+    setChapterNo(no)
+  }
+
+  if (!ready) {
+    return (
+      <div className="app">
+        <TopBar title="主笔创作" />
+        <div className="page">
+          <div className="hint-box">正在读取…</div>
+        </div>
+      </div>
+    )
+  }
+
+  const targetWords = project ? targetWordsOf(project) : 0
+  const showing = phase === 'running' ? live : body
+  const editable = phase !== 'running'
+  const draftChars = countChars(phase === 'review' ? body : showing)
+  const shortfall = phase === 'review' ? draftShortfall(body, targetWords) : 0
+  const tooShort = shortfall > targetWords * 0.1
+  const wrongChapter = phase === 'review' && writtenNo > 0 && writtenNo !== chapterNo
+  const dirty = phase === 'idle' && Boolean(savedDraft) && body.trim() !== savedDraft.trim()
+  const pendingCount = targets.filter((item) => !item.draft.trim() && !item.content.trim()).length
+
+  return (
+    <div className="app">
+      <TopBar
+        left={
+          <button
+            type="button"
+            className="iconbtn"
+            aria-label="返回"
+            onClick={() => navigate({ name: 'book', bookId })}
+          >
+            <IconBack size={22} />
+          </button>
+        }
+        title={book?.title ?? '主笔创作'}
+        subtitle="主笔创作"
+      />
+
+      <div className="page">
+        <StageHead stage="draft" model={model} />
+
+        {!isAiReady(ai) ? <AiNotice /> : null}
+
+        {!hasOutline ? (
+          <button
+            type="button"
+            className="notice"
+            onClick={() => navigate({ name: 'stage', bookId, stage: 'outline' })}
+          >
+            <span className="notice__title">先跑全书大纲</span>
+            <span className="notice__sub">主笔要照着大纲写，先去把大纲跑出来</span>
+          </button>
+        ) : null}
+
+        {outlineReach === 0 ? (
+          <button
+            type="button"
+            className="notice"
+            onClick={() => navigate({ name: 'stage', bookId, stage: 'chapter-outline' })}
+          >
+            <span className="notice__title">先出章节细纲</span>
+            <span className="notice__sub">主笔是照细纲写正文的，先去把这一批细纲跑出来</span>
+          </button>
+        ) : null}
+
+        {error ? (
+          <div className="ai-error">
+            <div className="ai-error__title">跑的时候出问题了</div>
+            <div className="ai-error__body">{error}</div>
+          </div>
+        ) : null}
+
+        {phase === 'running' ? <RunningBar count={countChars(live)} onStop={stop} /> : null}
+
+        {wrongChapter ? (
+          <div className="ai-error ai-error--soft">
+            <div className="ai-error__title">章号对不上</div>
+            <div className="ai-error__body">
+              AI 写的是第 {writtenNo} 章，你要的是第 {chapterNo} 章。收下的话会存到第 {chapterNo} 章，
+              不合适就点「重跑」。
+            </div>
+          </div>
+        ) : null}
+
+        {tooShort ? (
+          <div className="ai-error ai-error--soft">
+            <div className="ai-error__title">字数还差一点</div>
+            <div className="ai-error__body">
+              现在 {countChars(body)} 字，目标是约 {targetWords} 字，少了 {shortfall} 字。
+              可以点「接着写」让它写足，也可以先收下，到润色那一环再补。
+            </div>
+          </div>
+        ) : null}
+
+        {phase === 'running' ? (
+          <pre className="ai-stream">{live || '正在等第一个字…'}</pre>
+        ) : null}
+
+        {editable && current && (showing.trim() || savedDraft.trim()) ? (
+          <div className="block-card">
+            <div className="block-card__head">
+              <span className="block-card__title">第 {chapterNo} 章 初稿</span>
+              <span className="block-card__tag">{draftChars} 字</span>
+            </div>
+            <input
+              className="block-card__name"
+              value={titleText}
+              spellCheck={false}
+              placeholder={`第 ${chapterNo} 章 标题`}
+              onChange={(event) => setTitleText(event.target.value)}
+            />
+            <AutoArea
+              className="block-card__area block-card__area--prose"
+              value={showing}
+              readOnly={!editable}
+              minHeight={420}
+              onChange={setBody}
+            />
+          </div>
+        ) : null}
+
+        {editable && current && !showing.trim() && !savedDraft.trim() ? (
+          phase === 'review' ? (
+            <div className="ai-placeholder">
+              <IconSpark size={28} />
+              <div className="ai-placeholder__title">这次没认出正文</div>
+              <div className="ai-placeholder__hint">
+                下面能看到 AI 的原始输出。多半是格式没写对，点「重跑」再来一次就行。
+              </div>
+            </div>
+          ) : (
+            <div className="ai-placeholder">
+              <IconSpark size={28} />
+              <div className="ai-placeholder__title">第 {chapterNo} 章还没写</div>
+              <div className="ai-placeholder__hint">
+                点下面的「让主笔写第 {chapterNo} 章」，AI 会带上全书大纲、本卷规划、人物档案、
+                前情提要、上一章结尾和这一章的细纲，把这一章写出来。
+                <br />
+                写好的只是初稿，要等「润色归档」点过头才会进正文。
+              </div>
+            </div>
+          )
+        ) : null}
+
+        {!current ? (
+          <div className="ai-placeholder">
+            <IconSpark size={28} />
+            <div className="ai-placeholder__title">还没有可写的章</div>
+            <div className="ai-placeholder__hint">
+              主笔照着细纲写。先去「章节细纲」那一环出一批细纲，这里就有活干了。
+            </div>
+          </div>
+        ) : null}
+
+        {phase === 'review' ? (
+          <details className="raw-box">
+            <summary>看 AI 的原始输出</summary>
+            <pre className="ai-stream">{live}</pre>
+          </details>
+        ) : null}
+
+        {phase === 'idle' && current ? (
+          <div className="ai-bar">
+            <span className="ai-bar__text">
+              第 {chapterNo} 章
+              {current.content.trim()
+                ? ' · 已经定稿'
+                : savedDraft.trim()
+                  ? ` · 已有初稿 ${countChars(savedDraft)} 字`
+                  : ' · 还没写'}
+              {dirty ? ' · 改动还没保存' : ''}
+            </span>
+          </div>
+        ) : null}
+
+        {phase === 'idle' && targets.length > 1 ? (
+          <>
+            <div className="section-title">有细纲的章节</div>
+            <div className="list">
+              {targets.map((item) => (
+                <button
+                  key={item.chapterNo}
+                  type="button"
+                  className="list__item"
+                  onClick={() => selectChapter(item.chapterNo)}
+                >
+                  <div className="list__main">
+                    <div className="list__title">第 {item.chapterNo} 章</div>
+                    <div className="list__sub">
+                      {item.content.trim()
+                        ? '已定稿'
+                        : item.draft.trim()
+                          ? `有初稿 ${countChars(item.draft)} 字`
+                          : '还没写'}
+                      {' · '}
+                      {countChars(item.outline)} 字细纲
+                    </div>
+                  </div>
+                  <span className="list__trail">
+                    {item.chapterNo === chapterNo ? '当前' : '切换'}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </>
+        ) : null}
+
+        <div className="hint-box">
+          {phase === 'review'
+            ? '初稿在框里，可以直接改。点「收下这章初稿」才会存下来——存的是初稿，不会动正文。'
+            : phase === 'running'
+              ? '正在写。一章一次跑，断了已经写好的部分会留着，可以接着写。'
+              : pendingCount > 0
+                ? `还有 ${pendingCount} 章有细纲但没写。每章跑一次，写完记得收下。`
+                : targets.length > 0
+                  ? '有细纲的章都写过了。想要下一批，去「章节细纲」再出一批。'
+                  : '先去「章节细纲」出一批细纲，主笔才有依据。'}
+        </div>
+      </div>
+
+      <div className="bottom-bar">
+        {phase === 'running' ? (
+          <button type="button" className="btn btn--block" onClick={stop}>
+            <IconStop size={18} /> 停下
+          </button>
+        ) : phase === 'review' ? (
+          <>
+            <button
+              type="button"
+              className="btn btn--ghost"
+              disabled={busy}
+              onClick={() => void run(job && job.output ? 'continue' : 'restart')}
+            >
+              {job && job.output ? '接着写' : '重跑'}
+            </button>
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={busy || !body.trim()}
+              onClick={() => void accept()}
+            >
+              收下这章初稿
+            </button>
+          </>
+        ) : savedDraft.trim() ? (
+          <>
+            <button
+              type="button"
+              className="btn btn--ghost"
+              disabled={busy}
+              onClick={() => void run('fresh')}
+            >
+              重写这一章
+            </button>
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={busy || !dirty}
+              onClick={() => void accept()}
+            >
+              保存修改
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="btn btn--primary btn--block"
+            disabled={busy || !current || !hasOutline}
+            onClick={() => void run('fresh')}
+          >
+            <IconPlay size={18} /> 让主笔写第 {chapterNo} 章
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}

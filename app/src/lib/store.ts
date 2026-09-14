@@ -619,3 +619,26 @@ export async function outlineReach(bookId: string): Promise<number> {
   }
   return reach
 }
+
+/**
+ * 存这一章的连续性记忆卡。
+ *
+ * ★ 只动 `memory`，**不碰 `outline`**：细纲和记忆共用 `plans` 表的一条记录，
+ * 整体覆盖会把细纲抹掉（记忆那一环经常在细纲之后很久才跑）。
+ * 章还没有记录时就新建一条，细纲留空——细纲为空不算进「细纲覆盖到第几章」。
+ */
+export async function saveChapterMemory(
+  bookId: string,
+  chapterNo: number,
+  memory: string
+): Promise<void> {
+  const existing = await getPlan(bookId, chapterNo)
+  await savePlan({
+    id: planId(bookId, chapterNo),
+    bookId,
+    chapterNo,
+    outline: existing?.outline ?? '',
+    memory,
+    updatedAt: Date.now(),
+  })
+}

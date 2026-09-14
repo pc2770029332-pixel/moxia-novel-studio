@@ -1171,6 +1171,318 @@ await evalJs(`(async () => {
   return true
 })()`)
 
+/* ---------------------------------------------------------- 润色归档 */
+
+console.log('\n【9】润色归档环节（★ 这一环才写正文）')
+
+const polishPara = (n) => `这是润色后第 ${n} 段。` + '雨水顺着屋檐往下淌，他没有回头。'.repeat(13)
+const POLISH1 = `第 1 章 暗流\n\n${Array.from({ length: 11 }, (_, i) => polishPara(i + 1)).join('\n\n')}`
+/* 改过一个字的版本，用来测「覆盖已有正文要先问一句」 */
+const POLISH1B = POLISH1.replace('这是润色后第 1 段。', '这是润色后第 1 段（又改了一版）。')
+
+await evalJs(`(() => {
+  window.__mock.mode = 'sse'
+  window.__mock.stallAfter = -1
+  window.__mock.continuationReply = ''
+  window.__mock.reply = ${JSON.stringify(POLISH1)}
+  return true
+})()`)
+await evalJs(`location.hash = '#/stage/${bookId}/polish'; true`)
+await waitForText('.stage-head__name', '润色归档')
+await checkOverflow('润色页-初始')
+
+const polishIdle = JSON.parse(
+  await evalJs(`JSON.stringify({
+    head: (document.querySelector('.stage-head__name') || {}).textContent || '',
+    meta: (document.querySelector('.stage-head__meta') || {}).textContent || '',
+    buttons: [...document.querySelectorAll('.bottom-bar .btn')].map((n) => n.textContent.trim()),
+    placeholder: !!document.querySelector('.ai-placeholder'),
+  })`)
+)
+console.log('  初始：', JSON.stringify(polishIdle))
+if (!polishIdle.head.includes('润色归档')) problems.push('润色页标题不对：' + polishIdle.head)
+if (!polishIdle.buttons.some((b) => b.includes('润色第 1 章'))) {
+  problems.push('润色页没有「润色第 1 章」按钮：' + polishIdle.buttons.join('/'))
+}
+if (!polishIdle.placeholder) problems.push('润色页没有空态引导')
+await shot('23-polish-idle')
+
+await clickBottom('润色第')
+await waitFor('.ai-bar--live')
+await sleep(700)
+await shot('24-polish-streaming')
+await waitForText('.bottom-bar .btn', '归档为正文', 40000)
+
+/* ★ 七层上下文 */
+const polishCall = JSON.parse(
+  await evalJs(`(() => {
+    const call = window.__mock.calls[window.__mock.calls.length - 1]
+    const messages = (call.body && call.body.messages) || []
+    const all = messages.map((m) => m.content).join('\\n')
+    return JSON.stringify({
+      system: messages.some((m) => m.role === 'system' && m.content.includes('润色师')),
+      outline: all.includes('【全书大纲】') && all.includes('核心设定'),
+      cards: all.includes('【人物档案】') && all.includes('左撇子'),
+      recap: all.includes('【前情提要】'),
+      plan: all.includes('【本章细纲】') && all.includes('时间地点：周一上午'),
+      draft: all.includes('【本章初稿】') && all.includes('雨声打在玻璃上'),
+      rules: all.includes('【写作要求】') && all.includes('不改剧情') && all.includes('2000 字左右'),
+    })
+  })()`)
+)
+console.log('  七层上下文：', JSON.stringify(polishCall))
+for (const layer of ['system', 'outline', 'cards', 'recap', 'plan', 'draft', 'rules']) {
+  if (!polishCall[layer]) problems.push(`润色的请求里少了「${layer}」那一层`)
+}
+
+const polishReview = JSON.parse(
+  await evalJs(`JSON.stringify({
+    name: (document.querySelector('.block-card__name') || {}).value || '',
+    len: ((document.querySelector('.block-card__area') || {}).value || '').length,
+    preview: ((document.querySelector('.block-card__area') || {}).value || '').slice(0, 20),
+    buttons: [...document.querySelectorAll('.bottom-bar .btn')].map((n) => n.textContent.trim()),
+  })`)
+)
+console.log('  跑完：', JSON.stringify(polishReview))
+if (!polishReview.name.includes('暗流')) problems.push('润色结果没认出章节标题：' + polishReview.name)
+if (polishReview.len < 1000) problems.push('润色结果没显示在框里')
+if (!polishReview.buttons.some((b) => b.includes('归档为正文'))) {
+  problems.push('润色跑完没有「归档为正文」按钮')
+}
+await checkOverflow('润色页-跑完')
+await shot('25-polish-review')
+
+/* ★ 点「归档」之前，正文一个字都不能动 */
+const beforeArchive = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const chapters = await store.listChaptersInOrder(${JSON.stringify(bookId)})
+    return JSON.stringify({
+      withContent: chapters.filter((c) => (c.content || '').trim().length > 0).length,
+      firstDraft: (chapters[0].draft || '').length,
+    })
+  })()`)
+)
+console.log('  归档前：', JSON.stringify(beforeArchive))
+if (beforeArchive.withContent !== 0) problems.push('★ 点「归档」之前不该有任何正文')
+if (beforeArchive.firstDraft < 1000) problems.push('归档前初稿不该被弄丢')
+
+/* 归档：这一步才写正文 */
+await clickBottom('归档为正文')
+await waitForText('.ai-bar', '第 2 章', 20000)
+
+const afterArchive = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const chapters = await store.listChaptersInOrder(${JSON.stringify(bookId)})
+    const book = await store.getBook(${JSON.stringify(bookId)})
+    const first = chapters[0]
+    return JSON.stringify({
+      withContent: chapters.filter((c) => (c.content || '').trim().length > 0).length,
+      firstContent: (first.content || '').length,
+      firstTitle: first.title,
+      fromPolish: (first.content || '').includes('雨水顺着屋檐往下淌'),
+      notFromDraft: !(first.content || '').includes('雨声打在玻璃上'),
+      draftKept: (first.draft || '').length,
+      bookChars: book.chars,
+      bar: (document.querySelector('.ai-bar') || {}).textContent || '',
+    })
+  })()`)
+)
+console.log('  归档后：', JSON.stringify(afterArchive))
+if (afterArchive.withContent !== 1) problems.push(`归档后应当正好 1 章有正文，实际 ${afterArchive.withContent}`)
+if (afterArchive.firstContent < 1000) problems.push('归档没有把定稿写进正文')
+if (!afterArchive.fromPolish) problems.push('正文不是润色后的那一版')
+if (!afterArchive.notFromDraft) problems.push('正文用的还是初稿，没经过润色')
+if (afterArchive.draftKept < 1000) problems.push('归档把初稿弄丢了（初稿应当留着）')
+if (!(afterArchive.bookChars > 0)) problems.push('归档后全书字数没有跟着涨')
+if (!afterArchive.bar.includes('第 2 章')) problems.push('归档后没有自动跳到下一章：' + afterArchive.bar)
+await checkOverflow('润色页-归档后')
+await shot('26-polish-archived')
+
+/* ★ 字数兜底：这一遍不够就自动重写一次，还是不够才标红 */
+await evalJs(`window.__mock.reply = ${JSON.stringify('第 2 章 名单\n\n他坐下了。')}; true`)
+const callsBefore = Number(await evalJs(`window.__mock.calls.length`))
+await clickBottom('润色第')
+await waitForText('.bottom-bar .btn', '归档为正文', 40000)
+const callsAfter = Number(await evalJs(`window.__mock.calls.length`))
+const fallback = JSON.parse(
+  await evalJs(`JSON.stringify({
+    warn: (document.querySelector('.ai-error--soft') || {}).textContent || '',
+    tag: (document.querySelector('.block-card__tag') || {}).textContent || '',
+  })`)
+)
+console.log('  字数兜底：', JSON.stringify({ requests: callsAfter - callsBefore, warn: fallback.warn }))
+if (callsAfter - callsBefore !== 2) {
+  problems.push(`字数不够时应当自动重写一次（一次点击 = 2 次请求），实际 ${callsAfter - callsBefore} 次`)
+}
+if (!fallback.warn.includes('字数')) problems.push('自动重写后字数仍不够时没有标红')
+if (!fallback.warn.includes('自动重写')) problems.push('标红文案没说明「已经自动重写过一次」')
+await shot('27-polish-fallback')
+
+/* 短稿也归档，后面记忆那一环才有两章可用 */
+await clickBottom('归档为正文')
+await waitForText('.ai-bar', '第 3 章', 20000)
+
+/* ★ 覆盖已有正文前必须问一句（别把手改的稿子冲掉） */
+await evalJs(`window.__mock.reply = ${JSON.stringify(POLISH1B)}; true`)
+await evalJs(`(() => {
+  const item = [...document.querySelectorAll('.list__item')].find((n) => n.textContent.includes('第 1 章'))
+  if (item) item.click()
+  return true
+})()`)
+await waitForText('.bottom-bar .btn', '重新润色', 10000)
+await clickBottom('重新润色')
+await waitForText('.bottom-bar .btn', '覆盖归档', 40000)
+await clickBottom('覆盖归档')
+await waitFor('.modal')
+
+const guard = await evalJs(`(document.querySelector('.modal__title') || {}).textContent || ''`)
+console.log('  覆盖确认：', JSON.stringify(guard))
+if (!guard.includes('已经有正文')) problems.push('覆盖已有正文之前没有确认')
+await shot('28-polish-overwrite-guard')
+/* 点取消，别真覆盖 */
+await evalJs(`document.querySelector('.modal__actions .btn--ghost').click(); true`)
+await sleep(300)
+await checkOverflow('润色页-覆盖确认')
+
+/* ---------------------------------------------------------- 连续性记忆 */
+
+console.log('\n【10】连续性记忆环节（滚动压缩 + 喂给下一章主笔）')
+
+const MEMORY1 = `## 本章发生了什么
+林砚入职第一天被高薪留住，他在茶水间听见一通电话，回工位后发现抽屉里多了一份不属于他的工牌。
+
+## 人物状态
+- 林砚：在公司总部自己的工位，还不知道公司的真实业务；想要证明自己不靠关系。
+- 老周：公司调度主管，对林砚态度反常地热络，像是在试探。
+
+## 未回收伏笔
+- 抽屉里那份不属于他的工牌
+- 茶水间那通电话是谁打的`
+
+const MEMORY_INCOMPLETE = `## 本章发生了什么
+林砚第二天旁听了新人培训。
+
+## 人物状态
+- 林砚：在公司培训室，开始反感这门生意。`
+
+await evalJs(`(() => {
+  window.__mock.mode = 'sse'
+  window.__mock.stallAfter = -1
+  window.__mock.reply = ${JSON.stringify(MEMORY1)}
+  return true
+})()`)
+await evalJs(`location.hash = '#/stage/${bookId}/memory'; true`)
+await waitForText('.stage-head__name', '连续性记忆')
+await checkOverflow('记忆页-初始')
+
+const memoryIdle = JSON.parse(
+  await evalJs(`JSON.stringify({
+    head: (document.querySelector('.stage-head__name') || {}).textContent || '',
+    meta: (document.querySelector('.stage-head__meta') || {}).textContent || '',
+    buttons: [...document.querySelectorAll('.bottom-bar .btn')].map((n) => n.textContent.trim()),
+    placeholder: !!document.querySelector('.ai-placeholder'),
+  })`)
+)
+console.log('  初始：', JSON.stringify(memoryIdle))
+if (!memoryIdle.head.includes('连续性记忆')) problems.push('记忆页标题不对：' + memoryIdle.head)
+if (!memoryIdle.buttons.some((b) => b.includes('记下第 1 章'))) {
+  problems.push('记忆页没有「记下第 1 章」按钮：' + memoryIdle.buttons.join('/'))
+}
+await shot('29-memory-idle')
+
+await clickBottom('记下第')
+await waitFor('.ai-bar--live')
+await sleep(600)
+await waitForText('.bottom-bar .btn', '收下这张卡', 40000)
+
+const memoryCall = JSON.parse(
+  await evalJs(`(() => {
+    const call = window.__mock.calls[window.__mock.calls.length - 1]
+    const messages = (call.body && call.body.messages) || []
+    const all = messages.map((m) => m.content).join('\\n')
+    return JSON.stringify({
+      system: messages.some((m) => m.role === 'system' && m.content.includes('场记')),
+      prev: all.includes('【上一版记忆】') && all.includes('这是第一章'),
+      plan: all.includes('【本章细纲】') && all.includes('时间地点：周一上午'),
+      content: all.includes('【本章正文】') && all.includes('雨水顺着屋檐往下淌'),
+      asksThree: all.includes('## 未回收伏笔') && all.includes('## 人物状态'),
+      brief: all.includes('只记事实'),
+    })
+  })()`)
+)
+console.log('  请求：', JSON.stringify(memoryCall))
+for (const key of ['system', 'prev', 'plan', 'content', 'asksThree', 'brief']) {
+  if (!memoryCall[key]) problems.push(`记忆的请求里少了「${key}」那一项`)
+}
+await shot('30-memory-streaming')
+
+/* 收下：只写记忆卡，**不能把这一章的细纲冲掉** */
+await clickBottom('收下这张卡')
+await waitForText('.ai-bar', '第 2 章', 20000)
+
+const memorySaved = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const plans = await store.listPlans(${JSON.stringify(bookId)})
+    const first = plans.find((p) => p.chapterNo === 1)
+    return JSON.stringify({
+      memory: first ? first.memory.length : 0,
+      hasForeshadow: first ? first.memory.includes('抽屉里那份不属于他的工牌') : false,
+      outlineKept: first ? first.outline.trim().length : 0,
+      plans: plans.length,
+    })
+  })()`)
+)
+console.log('  收下后：', JSON.stringify(memorySaved))
+if (memorySaved.memory < 50) problems.push('记忆卡没有存下来')
+if (!memorySaved.hasForeshadow) problems.push('记忆卡里的伏笔没存下来')
+if (memorySaved.outlineKept < 20) problems.push('★ 存记忆卡把这一章的细纲冲掉了')
+if (memorySaved.plans !== 6) problems.push(`不该多出细纲记录（期望 6 条，实际 ${memorySaved.plans}）`)
+await checkOverflow('记忆页-收下后')
+await shot('31-memory-saved')
+
+/* 缺「未回收伏笔」那一段要提示：缺了它，后面几章的主笔就收不到伏笔 */
+await evalJs(`window.__mock.reply = ${JSON.stringify(MEMORY_INCOMPLETE)}; true`)
+await clickBottom('记下第')
+await waitForText('.bottom-bar .btn', '收下这张卡', 40000)
+const memoryWarn = await evalJs(`(document.querySelector('.ai-error--soft') || {}).textContent || ''`)
+console.log('  缺段提示：', JSON.stringify(memoryWarn))
+if (!memoryWarn.includes('未回收伏笔')) problems.push('记忆卡缺「未回收伏笔」时没有提示')
+await shot('32-memory-missing-section')
+
+/* ★ 跨环节串联：第 1 章的记忆卡，要真的进到第 5 章主笔的提示词里 */
+console.log('\n  串联验证：第 1 章的记忆卡 → 第 5 章主笔的伏笔层')
+await evalJs(`window.__mock.reply = ${JSON.stringify('第 5 章 试探\n\n他把名单折好，塞进内兜。')}; true`)
+await evalJs(`location.hash = '#/stage/${bookId}/draft'; true`)
+await waitForText('.stage-head__name', '主笔创作')
+await evalJs(`(() => {
+  const item = [...document.querySelectorAll('.list__item')].find((n) => n.textContent.includes('第 5 章'))
+  if (item) item.click()
+  return true
+})()`)
+await waitForText('.bottom-bar .btn', '让主笔写第 5 章', 15000)
+await clickBottom('让主笔写第 5 章')
+await waitForText('.bottom-bar .btn', '收下这章初稿', 40000)
+
+const chain = JSON.parse(
+  await evalJs(`(() => {
+    const call = window.__mock.calls[window.__mock.calls.length - 1]
+    const all = ((call.body && call.body.messages) || []).map((m) => m.content).join('\\n')
+    return JSON.stringify({
+      foreshadow: all.includes('第 1 章之后还没收：抽屉里那份不属于他的工牌'),
+      recap: all.includes('老周：公司调度主管'),
+      hasPlanBlock: all.includes('【本章细纲】'),
+    })
+  })()`)
+)
+console.log('  第 5 章请求：', JSON.stringify(chain))
+if (!chain.foreshadow) problems.push('★ 第 1 章记忆卡里的伏笔没有进到第 5 章主笔的提示词里')
+if (!chain.recap) problems.push('第 1 章记忆卡的人物状态没有进到第 5 章的「前情提要」')
+if (!chain.hasPlanBlock) problems.push('第 5 章的请求里没有细纲层')
+await shot('33-chain-memory-to-draft')
+
 /* ---------------------------------------------------------- 收尾 */
 
 console.log('\n===== 运行时错误 =====')

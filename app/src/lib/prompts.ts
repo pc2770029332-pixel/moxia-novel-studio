@@ -170,22 +170,28 @@ function outlineKey(raw: string): string {
 }
 
 /**
- * 大纲里缺了哪几段。
+ * 这些段里缺了哪几段。
  *
- * 模型偶尔会漏写一段（最常见是「七、伏笔与回收」）。与其让领导自己肉眼比对，
- * 不如跑完就提示一句。只认「整行就是标题」的行，免得把正文里的「结局就是……」认成标题。
+ * 模型偶尔会漏写一段（最常见是大纲的「七、伏笔与回收」、记忆卡的「未回收伏笔」）。
+ * 与其让领导自己肉眼比对，不如跑完就提示一句。
+ * 只认「整行就是标题」的行，免得把正文里的「结局就是……」认成标题。
  */
-export function outlineMissingSections(text: string): string[] {
+export function missingSections(text: string, wanted: readonly string[]): string[] {
   const found = new Set<string>()
   for (const raw of text.split('\n')) {
     const line = raw.trim()
     if (!line || line.length > 60) continue
     const key = outlineKey(line)
-    for (const section of OUTLINE_SECTIONS) {
+    for (const section of wanted) {
       if (key === outlineKey(section)) found.add(section)
     }
   }
-  return OUTLINE_SECTIONS.filter((section) => !found.has(section))
+  return wanted.filter((section) => !found.has(section))
+}
+
+/** 大纲里缺了哪几段 */
+export function outlineMissingSections(text: string): string[] {
+  return missingSections(text, OUTLINE_SECTIONS)
 }
 
 /* ------------------------------------------------- 本卷规划 + N 章细纲（合并） */
@@ -295,9 +301,15 @@ const DRAFT_SYSTEM = `你是一位中文小说主笔。你只负责把这一章�
 6. 用具体的动作、对话、细节往前推。不要写「他心里很复杂」这类概括。
 7. 直接开始写正文。不要写「好的」「以下是」这类开场白，不要解释思路，不要在结尾加总结。`
 
-/** 从大纲里抠出某一段的正文（比如「七、伏笔与回收」） */
-export function outlineSection(text: string, section: string): string {
-  const wanted = outlineKey(section)
+/**
+ * 从一段带标题的文本里，抠出 `title` 这一段的正文。
+ *
+ * `known` 是「这段文本里可能出现哪些标题」，用来判断什么时候算这一段结束
+ * （撞到下一个已知标题就停）。大纲用它抠「七、伏笔与回收」，
+ * 记忆卡用它抠「未回收伏笔」——同一套代码，两处格式不会各写各的。
+ */
+export function sectionOf(text: string, title: string, known: readonly string[]): string {
+  const wanted = outlineKey(title)
   const lines = text.split('\n')
 
   let start = -1
@@ -314,14 +326,19 @@ export function outlineSection(text: string, section: string): string {
   const body: string[] = []
   for (let index = start; index < lines.length; index += 1) {
     const trimmed = lines[index].trim()
-    /* 撞到下一个段落标题就停 */
+    /* 撞到下一个已知标题就停 */
     if (trimmed && trimmed.length <= 60) {
       const key = outlineKey(trimmed)
-      if (OUTLINE_SECTIONS.some((item) => outlineKey(item) === key)) break
+      if (known.some((item) => outlineKey(item) === key)) break
     }
     body.push(lines[index])
   }
   return body.join('\n').trim()
+}
+
+/** 从大纲里抠出某一段的正文（比如「七、伏笔与回收」） */
+export function outlineSection(text: string, section: string): string {
+  return sectionOf(text, section, OUTLINE_SECTIONS)
 }
 
 /** 取一段文本的结尾，尽量从段落边界切，别把一句话切两半 */
@@ -360,7 +377,15 @@ export function memoryBlock(plans: ChapterPlan[], uptoChapter: number, keep = ME
   return text
 }
 
-/** 未回收伏笔：大纲里的伏笔清单 + 记忆卡里仍标着「未回收伏笔：」的 */
+/** 「这一段其实没有内容」的几种写法，别把「（暂无）」当成一条伏笔喂给模型 */
+const EMPTY_ITEM = /^[（(]?\s*(暂无|无|没有|空|略|none)\s*[)）]?$/i
+
+/**
+ * 未回收伏笔：大纲里的伏笔清单 + 各章记忆卡里仍标着「未回收伏笔」的。
+ *
+ * 记忆卡是记忆官按 `MEMORY_SECTIONS` 分段产出的（`## 未回收伏笔` 下面一行一条），
+ * 所以这里按段抠。也容忍模型直接写成「未回收伏笔：xxx」一行（没有分段标题）。
+ */
 export function foreshadowBlock(
   project: ProjectState,
   plans: ChapterPlan[],
@@ -371,9 +396,22 @@ export function foreshadowBlock(
   const carried: string[] = []
   for (const plan of plans) {
     if (plan.chapterNo >= uptoChapter || !plan.memory.trim()) continue
+
+    const block = sectionOf(plan.memory, '未回收伏笔', MEMORY_SECTIONS)
+    if (block) {
+      for (const raw of block.split('\n')) {
+        const item = raw.replace(/^[-*•\s]+/, '').trim()
+        if (!item || EMPTY_ITEM.test(item)) continue
+        carried.push(`第 ${plan.chapterNo} 章之后还没收：${item}`)
+      }
+      continue
+    }
+
     for (const raw of plan.memory.split('\n')) {
       const matched = /^[-*•\s]*未回收伏笔\s*[:：]\s*(.+)$/.exec(raw.trim())
-      if (matched) carried.push(`第 ${plan.chapterNo} 章之后还没收：${matched[1].trim()}`)
+      if (matched && !EMPTY_ITEM.test(matched[1].trim())) {
+        carried.push(`第 ${plan.chapterNo} 章之后还没收：${matched[1].trim()}`)
+      }
     }
   }
 
@@ -393,8 +431,13 @@ export function targetWordsOf(project: ProjectState): number {
   return project.brief.wordsPerChapter > 0 ? project.brief.wordsPerChapter : 2000
 }
 
-/** 写作要求：字数、视角、节奏、禁忌 */
-function writingRules(project: ProjectState, chapterNo: number, targetWords: number): string {
+/** 写作要求：字数、视角、节奏、禁忌。`extra` 用来追加这一环特有的要求 */
+function writingRules(
+  project: ProjectState,
+  chapterNo: number,
+  targetWords: number,
+  extra: string[] = []
+): string {
   const brief = project.brief
   const low = Math.round(targetWords * 0.9)
   const high = Math.round(targetWords * 1.1)
@@ -408,6 +451,7 @@ function writingRules(project: ProjectState, chapterNo: number, targetWords: num
     brief.audience.trim() ? `- 读者：${brief.audience.trim()}` : '',
     brief.extra.trim() ? `- 作者补充要求：${brief.extra.trim()}` : '',
     '- 禁忌：不要写章节标题以外的小标题；不要写提纲式的短句罗列；不要出现「作为一个 AI」这类跳出故事的表述。',
+    ...extra,
   ].filter(Boolean)
   return `【写作要求】\n${lines.join('\n')}\n`
 }
@@ -457,6 +501,179 @@ ${writingRules(project, chapterNo, targetWords)}
     { role: 'system', content: DRAFT_SYSTEM },
     { role: 'user', content: user },
   ]
+}
+
+/* ------------------------------------------------------------ 润色归档 */
+
+/**
+ * 润色这一环喂进去的七层。
+ *
+ * 第 1 层是系统提示词里的角色设定，剩下 6 层在这条 user 消息里。
+ * 比主笔少了几层（不要本卷规划、不要上一章结尾）：初稿本身已经把语气带过来了，
+ * 这一环的任务是「改写法，不改剧情」，看的是**本章自己**跟大纲/人物/前情对不对得上。
+ */
+export const POLISH_LAYERS = [
+  '全书大纲',
+  '人物档案',
+  '前情提要',
+  '本章细纲',
+  '本章初稿',
+  '写作要求',
+] as const
+
+/** 定稿字数低于目标的这个比例，就触发「字数兜底」 */
+export const POLISH_MIN_RATIO = 0.9
+
+const POLISH_SYSTEM = `你是一位中文小说的润色师。你拿到的是一章初稿，任务是把它改成可以定稿的正文。
+
+你要做的三件事：
+1. **去掉 AI 味**：删掉套话和空话（「仿佛在诉说着」「心中五味杂陈」「空气仿佛凝固了」
+   这类），把概括性的心理描写换成具体的动作、对话与细节，打散机械的排比与重复句式。
+2. **把字数补足**：按写作要求里的目标字数。不够就把场景、对话、动作、细节写足，
+   不要靠形容词堆砌，也不要重复已经写过的内容来凑数。
+3. **查前后矛盾**：人物的性格、身份、称呼、已经知道的信息、时间地点，必须跟全书大纲、
+   人物档案、前情提要一致。发现矛盾就改成一致的。
+
+铁律：
+1. **不许改剧情**。细纲里定下的事件、出场人物、结尾钩子必须原样保留，顺序也不能乱。
+   你只改「怎么写」，不改「写了什么」。
+2. 不许增加新的关键事件，不许增加新人物。
+3. 直接输出润色后的完整正文，从章节标题开始。不要输出修改说明、不要两版对照、不要加注释。`
+
+export function buildPolishMessages(options: {
+  project: ProjectState
+  cards: Card[]
+  plans: ChapterPlan[]
+  chapterNo: number
+  /** 主笔交上来的初稿 */
+  draft: string
+}): ChatMessage[] {
+  const { project, cards, plans, chapterNo, draft } = options
+  const targetWords = targetWordsOf(project)
+  const plan = plans.find((item) => item.chapterNo === chapterNo)
+  const low = Math.round(targetWords * 0.9)
+  const high = Math.round(targetWords * 1.1)
+
+  const user = `请把下面这一章的初稿润色成可以定稿的正文。
+
+【全书大纲】
+${project.outline.trim() || '（还没写全书大纲）'}
+
+${cardsBlock(cards, '人物档案')}
+${memoryBlock(plans, chapterNo)}
+【本章细纲】
+${plan?.outline.trim() || '（这一章还没有细纲）'}
+
+【本章初稿】
+${draft.trim() || '（还没有初稿，请照细纲直接写出定稿）'}
+
+${writingRules(project, chapterNo, targetWords, [
+  '- 这一遍是润色定稿：**不改剧情，只改写法**。',
+  '- 去 AI 味是第一要务：删掉套话与空泛的情绪概括，换成具体的动作、对话、细节；打散机械的排比与重复句式。',
+  `- 字数要补到 ${targetWords} 字左右（${low}–${high} 字），这是硬要求。`,
+])}
+【怎么交稿】
+只输出润色后的完整正文：第一行是章节标题，空一行，然后接正文。
+不要输出修改说明、不要两版对照、不要加注释。`
+
+  return [
+    { role: 'system', content: POLISH_SYSTEM },
+    { role: 'user', content: user },
+  ]
+}
+
+/** 字数够不够定稿：低于目标字数的 90% 就算不够，要兜底 */
+export function shortOfTarget(body: string, targetWords: number, ratio = POLISH_MIN_RATIO): boolean {
+  if (targetWords <= 0) return false
+  return countChars(body) < targetWords * ratio
+}
+
+/* ------------------------------------------------------------ 连续性记忆 */
+
+/**
+ * 记忆卡的三段，顺序固定。提示词、缺段检查、主笔那一环取伏笔，三处共用这一份。
+ *
+ * ⚠️ 改这里之前先看 `foreshadowBlock()`：它按「未回收伏笔」这个标题去记忆卡里抠内容，
+ * 标题改了，下一章主笔就收不到伏笔了。
+ */
+export const MEMORY_SECTIONS = ['本章发生了什么', '人物状态', '未回收伏笔'] as const
+
+/** 记忆环节喂进去的三样东西（提示词与验收共用这一份） */
+export const MEMORY_INPUTS = ['上一版记忆', '本章细纲', '本章正文'] as const
+
+const MEMORY_SYSTEM = `你是一位长篇小说的场记。你唯一的任务是把一章正文压缩成一张记忆卡，
+供后面几章写作时查阅。
+
+铁律：
+1. **只记事实**。不评价、不抒情、不写读后感、不写「这一章很精彩」这类话。
+2. 只写这一章正文里**实际发生**的事，不写推测，不写没发生的事。
+3. 严格按用户要求的三个标题输出，标题原样照抄，一段都不能少。
+4. 每段都要短。整张卡控制在 400 字以内——这是给后面几章的模型看的，越精炼越有用。
+5. 不要写开场白，不要解释，不要在结尾加总结。`
+
+/**
+ * 记忆卡只吃三样东西：上一版记忆、本章细纲、本章正文。
+ *
+ * 特意**不喂全书大纲和人物档案**——这一环是「最便宜的模型只做摘要」，
+ * 正文里已经有全部事实，喂多了只是浪费额度。
+ */
+export function buildMemoryMessages(options: {
+  plans: ChapterPlan[]
+  chapterNo: number
+  /** 这一章的定稿正文 */
+  content: string
+}): ChatMessage[] {
+  const { plans, chapterNo, content } = options
+  const plan = plans.find((item) => item.chapterNo === chapterNo)
+
+  /* 滚动压缩：只带上**上一章**那一张卡，让记忆官在上面增删，不把历史全塞回去 */
+  const previous = plans
+    .filter((item) => item.memory.trim() && item.chapterNo < chapterNo)
+    .sort((a, b) => a.chapterNo - b.chapterNo)
+    .slice(-1)[0]
+
+  const user = `请把下面这一章压缩成记忆卡。
+
+【上一版记忆】
+${
+  previous
+    ? `（来自第 ${previous.chapterNo} 章）\n${previous.memory.trim()}`
+    : '（这是第一章，之前还没有记忆卡）'
+}
+
+【本章细纲】
+${plan?.outline.trim() || '（这一章还没有细纲）'}
+
+【本章正文】
+${content.trim() || '（这一章还没有正文）'}
+
+【输出格式】
+严格按下面的三个标题输出，标题原样照抄，一段都不能少：
+
+## 本章发生了什么
+3~5 句，只写事实：谁做了什么、结果是什么。
+
+## 人物状态
+每个出场人物一行，格式：
+- 姓名：现在在哪 / 知道了什么 / 想要什么 / 身上有什么变化
+
+## 未回收伏笔
+一行一条，写清「是什么、跟谁有关」：
+- 茶水间那通电话是谁打的
+- 抽屉里那份不属于他的工牌
+
+把【上一版记忆】里的未回收伏笔接着往下传：**已经在这一章回收掉的，删掉**。
+一条都没有就写：- （暂无）`
+
+  return [
+    { role: 'system', content: MEMORY_SYSTEM },
+    { role: 'user', content: user },
+  ]
+}
+
+/** 记忆卡缺了哪几段 */
+export function memoryMissingSections(text: string): string[] {
+  return missingSections(text, MEMORY_SECTIONS)
 }
 
 /* ------------------------------------------------------------ 输出解析 */
@@ -687,4 +904,24 @@ export function draftUsable(parsed: ParsedDraft): boolean {
 export function draftShortfall(body: string, targetWords: number): number {
   if (targetWords <= 0) return 0
   return targetWords - countChars(body)
+}
+
+/**
+ * 把记忆官交上来的卡理干净。
+ *
+ * 记忆卡没有标题行要拆（三个 `##` 段本身就是格式），所以只做两件事：
+ * 去掉 ``` 围栏、去掉开头那句客套话。
+ */
+export function parseMemoryOutput(text: string): string {
+  const lines = stripFences(text).split('\n')
+
+  let start = 0
+  while (start < lines.length && !lines[start].trim()) start += 1
+  let noise = 0
+  while (start < lines.length && noise < 2 && isOpeningNoise(lines[start])) {
+    noise += 1
+    start += 1
+  }
+
+  return lines.slice(start).join('\n').trim()
 }

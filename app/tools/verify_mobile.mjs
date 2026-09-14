@@ -331,10 +331,16 @@ if (!stagePage.buttons.some((b) => b.includes('开始生成大纲'))) problems.p
 await check('大纲执行页')
 await shot('02e-stage-outline')
 
-/* 还没接上的环节，点了应当弹说明层 */
+/* 还没接上的环节（只剩「本卷规划」），点了应当弹说明层 */
 await evalJs(`document.querySelector('.topbar .iconbtn').click(); true`)
 await waitFor('.pipeline')
-await evalJs(`[...document.querySelectorAll('.stage')][3].click(); true`)
+const openedSheet = await evalJs(`(() => {
+  const stage = [...document.querySelectorAll('.stage')].find((n) => n.textContent.includes('本卷规划'))
+  if (!stage) return false
+  stage.click()
+  return true
+})()`)
+if (!openedSheet) problems.push('书页上没有「本卷规划」这一环')
 await sleep(600)
 const stageSheet = await evalJs(
   `[...document.querySelectorAll('.sheet__item span')].map((n) => n.textContent).join(' | ')`
@@ -343,8 +349,46 @@ console.log('  环节抽屉：', stageSheet)
 if (!stageSheet.includes('去改创作任务书')) problems.push('环节抽屉里没有跳转入口')
 if (stageSheet.includes('「」')) problems.push('环节抽屉里的模型名是空的')
 await shot('02f-stage-sheet')
+
+/* 关掉说明层，不然它盖在书页上，下面的点击都点不到 */
 await evalJs(`window.__byText('.sheet__cancel', '取消').click(); true`)
-await sleep(500)
+await sleep(600)
+
+/* 已经接上的环节，从书页点进去应当直接进执行页（六环现在都能跑） */
+const clickStage = (label) =>
+  evalJs(`(() => {
+    const stage = [...document.querySelectorAll('.stage')].find((n) => n.textContent.includes(${JSON.stringify(label)}))
+    if (!stage) return false
+    stage.click()
+    return true
+  })()`)
+
+for (const [label, head] of [
+  ['润色归档', '润色归档'],
+  ['连续性记忆', '连续性记忆'],
+]) {
+  const clicked = await clickStage(label)
+  if (!clicked) {
+    problems.push(`书页上没有「${label}」这一环`)
+    continue
+  }
+  let actual = ''
+  try {
+    await waitFor('.stage-head__name', 10000)
+    actual = String(
+      await evalJs(`(document.querySelector('.stage-head__name') || {}).textContent || ''`)
+    )
+  } catch {
+    /* 下面统一报问题，这里不重复 */
+  }
+  const hash = await evalJs('location.hash')
+  console.log(`  点「${label}」→ ${hash} · ${actual}`)
+  if (!String(hash).includes('/stage/')) problems.push(`点「${label}」没有进执行页`)
+  if (!actual.includes(head)) problems.push(`点「${label}」打开的是「${actual}」`)
+  await evalJs(`document.querySelector('.topbar .iconbtn').click(); true`)
+  await waitFor('.pipeline')
+}
+await shot('02g-six-stages')
 
 /* 全自动开关要能拨动并落库 */
 await evalJs(`document.querySelector('.switch').click(); true`)

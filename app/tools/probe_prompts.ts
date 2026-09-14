@@ -1,16 +1,25 @@
 import {
   buildDetailMessages,
   buildDraftMessages,
+  buildMemoryMessages,
   buildOutlineMessages,
+  buildPolishMessages,
   detailUsable,
   DRAFT_LAYERS,
   draftShortfall,
   draftUsable,
+  MEMORY_INPUTS,
+  MEMORY_SECTIONS,
+  memoryMissingSections,
   outlineMissingSections,
   outlineSection,
   OUTLINE_SECTIONS,
   parseDetailOutput,
   parseDraftOutput,
+  parseMemoryOutput,
+  POLISH_LAYERS,
+  sectionOf,
+  shortOfTarget,
   tailOf,
   volumePlanBlock,
 } from '../src/lib/prompts'
@@ -440,6 +449,169 @@ expect('像样的稿子判定为可用', draftUsable(parseDraftOutput(`第 1 章
 expect('字数差多少算得对', draftShortfall('字'.repeat(1500), 2000) === 500)
 expect('字数够了就是负数', draftShortfall('字'.repeat(2200), 2000) === -200)
 expect('没设目标字数时不报警', draftShortfall('字'.repeat(10), 0) === 0)
+
+/* ============================================================
+   润色归档（v0.3.6）：七层上下文 + 字数兜底
+   ============================================================ */
+
+console.log('\n【润色：七层上下文要喂齐】')
+
+const polishMessages = buildPolishMessages({
+  project: draftProject,
+  cards,
+  plans: draftPlans,
+  chapterNo: 3,
+  draft: '第 3 章 停车场\n\n他走进停车场，看见老周靠在车边。',
+})
+const polishText = userTextOf(polishMessages)
+
+for (const layer of POLISH_LAYERS) {
+  expect(`「${layer}」在润色提示词里`, polishText.includes(`【${layer}】`))
+}
+expect('第 1 层角色设定在 system 里', polishMessages[0].role === 'system' && polishMessages[0].content.includes('润色师'))
+expect('初稿内容进去了', polishText.includes('他走进停车场，看见老周靠在车边'))
+expect('本章细纲进去了', polishText.includes('当晚，公司楼下停车场'))
+expect('要求「不改剧情」', polishText.includes('不许改剧情'))
+expect('要求「去 AI 味」', polishText.includes('去 AI 味'))
+expect('字数写成硬要求', polishText.includes('这是硬要求') && polishText.includes('2000 字左右'))
+expect('没初稿时不崩，改成照细纲写', userTextOf(
+  buildPolishMessages({ project: draftProject, cards: [], plans: draftPlans, chapterNo: 3, draft: '' })
+).includes('还没有初稿'))
+
+console.log('\n【润色：字数兜底怎么判】')
+expect('差一点点也算够（正好 90%）', !shortOfTarget('字'.repeat(1800), 2000))
+expect('低于 90% 就要兜底', shortOfTarget('字'.repeat(1799), 2000))
+expect('差很多肯定要兜底', shortOfTarget('字'.repeat(500), 2000))
+expect('超了不算不够', !shortOfTarget('字'.repeat(3000), 2000))
+expect('没设目标字数就不兜底', !shortOfTarget('字'.repeat(10), 0))
+
+/* ============================================================
+   连续性记忆（v0.3.6）：滚动压缩 + 卡片格式
+   ============================================================ */
+
+console.log('\n【记忆：只喂三样，且要三段卡】')
+
+const memoryMessages = buildMemoryMessages({
+  plans: draftPlans,
+  chapterNo: 3,
+  content: '第 3 章 停车场\n\n老周把名单推到他面前。',
+})
+const memoryText = userTextOf(memoryMessages)
+
+for (const input of MEMORY_INPUTS) {
+  expect(`「${input}」在记忆提示词里`, memoryText.includes(`【${input}】`))
+}
+for (const section of MEMORY_SECTIONS) {
+  expect(`要求输出「${section}」段`, memoryText.includes(`## ${section}`))
+}
+expect('这是给便宜模型干的活（system 里写明只记事实）', memoryMessages[0].content.includes('只记事实'))
+expect('要求把上一版的伏笔接着往下传', memoryText.includes('接着往下传') && memoryText.includes('删掉'))
+expect('这一章的正文进去了', memoryText.includes('老周把名单推到他面前'))
+expect('本章细纲进去了', memoryText.includes('当晚，公司楼下停车场'))
+
+/* ★ 滚动压缩：只带上一章那一张卡，不把历史全塞回去 */
+const rolling = userTextOf(
+  buildMemoryMessages({
+    plans: [
+      planOf(1, '- 第一章', '第一章的卡：林砚入职。'),
+      planOf(2, '- 第二章', '第二章的卡：他听见了那通电话。'),
+      planOf(3, '- 第三章', ''),
+    ],
+    chapterNo: 3,
+    content: '第三章正文。',
+  })
+)
+expect('只带上一章那张卡', rolling.includes('第二章的卡') && !rolling.includes('第一章的卡'))
+expect('标了上一版是第几章的', rolling.includes('来自第 2 章'))
+expect(
+  '第一章没有上一版时明说',
+  userTextOf(buildMemoryMessages({ plans: [planOf(1, '- 第一章', '')], chapterNo: 1, content: '正文。' })).includes(
+    '这是第一章'
+  )
+)
+
+console.log('\n【记忆：缺段检查】')
+const fullCard = MEMORY_SECTIONS.map((s) => `## ${s}\n内容。`).join('\n\n')
+expect('三段齐全时不报缺', memoryMissingSections(fullCard).length === 0)
+const cardNoForeshadow = MEMORY_SECTIONS.filter((s) => s !== '未回收伏笔')
+  .map((s) => `## ${s}\n内容。`)
+  .join('\n\n')
+expect(
+  '缺「未回收伏笔」时点出来',
+  memoryMissingSections(cardNoForeshadow).join() === '未回收伏笔',
+  JSON.stringify(memoryMissingSections(cardNoForeshadow))
+)
+
+console.log('\n【记忆卡解析】')
+const messyCard = `好的，以下是这一章的记忆卡：
+
+\`\`\`markdown
+## 本章发生了什么
+林砚入职。
+
+## 人物状态
+- 林砚：在公司。
+
+## 未回收伏笔
+- 茶水间那通电话是谁打的
+\`\`\``
+const cleanCard = parseMemoryOutput(messyCard)
+expect('去掉开场白', cleanCard.startsWith('## 本章发生了什么'))
+expect('去掉 ``` 围栏', !cleanCard.includes('```'))
+expect('三段都还在', MEMORY_SECTIONS.every((s) => cleanCard.includes(`## ${s}`)))
+expect('三段齐全时不再报缺段', memoryMissingSections(cleanCard).length === 0)
+
+/* ============================================================
+   ★ 跨环节串联：记忆卡的伏笔要真的喂到下一章主笔手里
+   ============================================================ */
+
+console.log('\n【★ 记忆卡 → 下一章主笔的伏笔层】')
+
+const card1 = `## 本章发生了什么
+林砚入职第一天就被高薪留住，他在茶水间听见一通电话。
+
+## 人物状态
+- 林砚：在公司总部，还不知道公司的真实业务。
+- 老周：对林砚态度反常地热络。
+
+## 未回收伏笔
+- 抽屉里那份不属于他的工牌
+- 茶水间那通电话是谁打的`
+
+const chainPlans = [
+  planOf(1, '- 第一章细纲', card1),
+  planOf(2, '- 第二章细纲', ''),
+  planOf(3, '- 第三章细纲', ''),
+]
+const chapter3Text = userTextOf(
+  buildDraftMessages({ project: draftProject, cards: [], plans: chainPlans, chapterNo: 3 })
+)
+
+expect(
+  '记忆卡里标着第几章之后还没收',
+  chapter3Text.includes('第 1 章之后还没收：抽屉里那份不属于他的工牌'),
+  chapter3Text.slice(chapter3Text.indexOf('【未回收伏笔】'), chapter3Text.indexOf('【本章细纲】'))
+)
+expect('记忆卡的人物状态进了前情提要', chapter3Text.includes('老周：对林砚态度反常地热络'))
+expect('已经回收的伏笔不该凭空出现', !chapter3Text.includes('已经回收过了吗'))
+
+/* 模型没按分段写、直接用一行「未回收伏笔：」也要认（兜底路径） */
+const inlinePlans = [planOf(1, '- 第一章细纲', '本章林砚入职。\n未回收伏笔：抽屉里那份工牌'), planOf(2, '- 第二章细纲', '')]
+const inlineText = userTextOf(
+  buildDraftMessages({ project: draftProject, cards: [], plans: inlinePlans, chapterNo: 2 })
+)
+expect('一行式的「未回收伏笔：」也认', inlineText.includes('第 1 章之后还没收：抽屉里那份工牌'))
+
+/* 「（暂无）」不是伏笔，别喂给模型 */
+const emptyPlans = [planOf(1, '- 第一章细纲', '## 未回收伏笔\n- （暂无）'), planOf(2, '- 第二章细纲', '')]
+const emptyText = userTextOf(
+  buildDraftMessages({ project: draftProject, cards: [], plans: emptyPlans, chapterNo: 2 })
+)
+expect('「（暂无）」不算一条伏笔', !emptyText.includes('之后还没收：（暂无）'))
+
+console.log('\n【通用分段工具】')
+expect('sectionOf 能抠任意一段', sectionOf(card1, '人物状态', MEMORY_SECTIONS).includes('老周'))
+expect('sectionOf 抠不到就给空串', sectionOf(card1, '不存在的段', MEMORY_SECTIONS) === '')
 
 console.log(bad === 0 ? '\n全部通过' : `\n有 ${bad} 处不对`)
 process.exit(bad === 0 ? 0 : 1)

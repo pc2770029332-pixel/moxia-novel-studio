@@ -19,7 +19,7 @@ import {
 type Tone = 'todo' | 'doing' | 'done'
 
 /** 已经接上的环节：点进去直接进执行页，其余的先弹说明 */
-const RUNNABLE_STAGES: StageKey[] = ['outline', 'chapter-outline', 'draft']
+const RUNNABLE_STAGES: StageKey[] = ['outline', 'chapter-outline', 'draft', 'polish', 'memory']
 
 interface StageView {
   info: StageInfo
@@ -301,7 +301,7 @@ export function BookHome({ bookId }: { bookId: string }) {
 
         <div className="hint-box">
           {project?.outline.trim()
-            ? '点上面任意一环进去跑。现在能用的是「全书大纲」「章节细纲」和「主笔创作」。'
+            ? '点上面任意一环进去跑。六环现在都能用了：大纲 → 细纲 → 主笔 → 润色 → 记忆。'
             : '点「全书大纲」开始。先有大纲，细纲才有依据。'}
         </div>
       </div>
