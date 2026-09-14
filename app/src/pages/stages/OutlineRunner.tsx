@@ -210,7 +210,7 @@ export function OutlineRunner({ bookId }: { bookId: string }) {
       />
 
       <div className="page">
-        <AutoBanner stage="outline" chapterNo={0} />
+        <AutoBanner bookId={bookId} stage="outline" chapterNo={0} />
         <StageHead stage="outline" model={model} />
 
         {!isAiReady(ai) ? <AiNotice /> : null}

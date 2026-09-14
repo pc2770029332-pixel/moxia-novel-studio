@@ -2000,6 +2000,59 @@ if (finalState.active) {
 await checkOverflow('书页-跑完一本')
 await shot('41-auto-finished')
 
+/* ★ 一路跑是「这一本」的事：打开别的书，不该顶一条跟它无关的横幅 */
+console.log('\n  ★ 换一本书：横幅不该跟过去')
+const otherBookId = String(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const book = await store.createBook('隔壁那本')
+    return book.id
+  })()`)
+)
+await evalJs(`location.hash = '#/book/' + ${JSON.stringify(otherBookId)}; true`)
+await waitFor('.pipeline')
+await sleep(700)
+
+const otherBook = JSON.parse(
+  await evalJs(`(() => {
+    const runBtn = [...document.querySelectorAll('.bottom-bar .btn')]
+      .find((n) => /一路跑|再跑一次/.test(n.textContent || ''))
+    return JSON.stringify({
+      banner: (document.querySelector('.auto-banner') || {}).textContent || '',
+      hasBanner: !!document.querySelector('.auto-banner'),
+      runEnabled: runBtn ? !runBtn.disabled : null,
+    })
+  })()`)
+)
+console.log('  隔壁这本书的书页：', JSON.stringify(otherBook))
+if (otherBook.hasBanner) problems.push('★ 别的书上顶了一条跟它无关的一路跑横幅：' + otherBook.banner)
+if (otherBook.runEnabled === false) problems.push('★ 别的书在跑不该连累这本书的「一路跑下去」点不动')
+await shot('42-auto-other-book')
+
+/* 环节页同理 */
+await evalJs(`location.hash = '#/stage/' + ${JSON.stringify(otherBookId)} + '/outline'; true`)
+await waitFor('.stage-head')
+await sleep(600)
+const otherStage = JSON.parse(
+  await evalJs(`JSON.stringify({
+    head: (document.querySelector('.stage-head__name') || {}).textContent || '',
+    hasBanner: !!document.querySelector('.auto-banner'),
+  })`)
+)
+console.log('  隔壁这本书的大纲页：', JSON.stringify(otherStage))
+if (!otherStage.head.includes('全书大纲')) problems.push('没打开隔壁那本的大纲页')
+if (otherStage.hasBanner) problems.push('★ 别的书的环节页上顶了无关的一路跑横幅')
+await shot('43-auto-other-book-stage')
+
+/* 清掉这本临时书，别留在库里 */
+await evalJs(`(async () => {
+  const store = await import('/src/lib/store.ts')
+  await store.deleteBook(${JSON.stringify(otherBookId)})
+  return true
+})()`)
+await evalJs(`location.hash = '#/shelf'; true`)
+await sleep(500)
+
 /* ---------------------------------------------------------- 收尾 */
 
 console.log('\n===== 运行时错误 =====')

@@ -165,12 +165,15 @@ export function BookHome({ bookId }: { bookId: string }) {
       toast('先去设置里配好网关和密钥')
       return
     }
-    await clearAutoRun()
+    /* 先算有没有活干，再动状态：一上来就 clear 的话，
+       「按目标章数写完了」那句报告会在领导按下按钮的一瞬间消失，
+       然后才告诉他「没什么可跑的」——先清后说，等于白说。 */
     const next = await nextTask(bookId)
     if (!next) {
       toast('按目标章数已经全部做完了，没什么可跑的')
       return
     }
+    /* startAutoRun 自己会把状态整个重置成全新的一次，不用先 clear */
     await startAutoRun(bookId, next.stage, next.chapterNo)
     toast(`一路跑：先去「${stageName(next.stage)}」做${next.label}`)
     navigate({ name: 'stage', bookId, stage: next.stage })
@@ -442,7 +445,8 @@ export function BookHome({ bookId }: { bookId: string }) {
           type="button"
           className="btn btn--ghost"
           style={{ flex: '1 1 0' }}
-          disabled={auto.active}
+          /* 只有「这一本自己在跑」才禁用。别的书在跑不该连累这一本点不动 */
+          disabled={auto.bookId === bookId && auto.active}
           onClick={() => void startRun()}
         >
           {auto.bookId === bookId && auto.note && !auto.active ? '再跑一次' : '一路跑下去'}

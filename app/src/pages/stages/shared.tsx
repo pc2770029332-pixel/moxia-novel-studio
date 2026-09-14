@@ -137,9 +137,20 @@ export function resumeMode(job: AiJob | null): 'continue' | 'restart' {
  *
  * 标题永远是「这一环该干什么」+「还剩几步没做」，让领导一眼知道机器在替他干什么。
  */
-export function AutoBanner({ stage, chapterNo }: { stage: StageKey; chapterNo: number }) {
+export function AutoBanner({
+  bookId,
+  stage,
+  chapterNo,
+}: {
+  bookId: string
+  stage: StageKey
+  chapterNo: number
+}) {
   const auto = useAutoRun()
-  if (!auto.bookId) return null
+  /* ⚠️ 一定要认书：一路跑是「这一本」的事。
+     只判 `auto.bookId` 非空的话，甲书在跑（或停在审核点）时，
+     打开乙书的任何一个环节页都会顶一条跟它无关的横幅。 */
+  if (!auto.bookId || auto.bookId !== bookId) return null
 
   /* 停住 / 等审核的那句话最要紧，先摆出来 */
   if (auto.note) {

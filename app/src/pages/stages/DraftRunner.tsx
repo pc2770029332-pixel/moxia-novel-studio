@@ -344,7 +344,7 @@ export function DraftRunner({ bookId }: { bookId: string }) {
       />
 
       <div className="page">
-        <AutoBanner stage="draft" chapterNo={chapterNo} />
+        <AutoBanner bookId={bookId} stage="draft" chapterNo={chapterNo} />
         <StageHead stage="draft" model={model} />
 
         {!isAiReady(ai) ? <AiNotice /> : null}

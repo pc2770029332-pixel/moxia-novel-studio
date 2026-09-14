@@ -260,7 +260,7 @@ export function DetailRunner({ bookId }: { bookId: string }) {
       />
 
       <div className="page">
-        <AutoBanner stage="chapter-outline" chapterNo={fromChapter} />
+        <AutoBanner bookId={bookId} stage="chapter-outline" chapterNo={fromChapter} />
         <StageHead stage="chapter-outline" model={model} />
 
         {!isAiReady(ai) ? <AiNotice /> : null}
