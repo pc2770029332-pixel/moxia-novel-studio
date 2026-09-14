@@ -128,7 +128,8 @@ export function PolishRunner({ bookId }: { bookId: string }) {
     void (async () => {
       const existing = await jobs.findJob(bookId, 'polish', chapterNo)
       if (!alive || !existing) return
-      if (existing.output && existing.status !== 'done') {
+      /* 跑完但还没点「收下」的，回来看必须还能看见（v0.3.10 修，原因见 DetailRunner 同款注释） */
+      if (existing.output && !existing.acceptedAt) {
         const parsed = parseDraftOutput(existing.output)
         setJob(existing)
         setLive(existing.output)
@@ -248,7 +249,7 @@ export function PolishRunner({ bookId }: { bookId: string }) {
         await store.saveChapterMeta(current.chapterId, { title: titleText.trim() })
       }
       await store.saveChapterContent(current.chapterId, body.trim())
-      if (job) await jobs.patchJob(job.id, { status: 'done' })
+      if (job) await jobs.patchJob(job.id, { status: 'done', acceptedAt: Date.now() })
       toast(`第 ${chapterNo} 章已归档为正文`)
 
       const list = await loadChapters()

@@ -64,7 +64,11 @@ export function DetailRunner({ bookId }: { bookId: string }) {
     void (async () => {
       const existing = await jobs.findJob(bookId, 'chapter-outline', fromChapter)
       if (!alive || !existing) return
-      if (existing.output && existing.status !== 'done') {
+      /* 跑完但还没点「收下」的，回来看必须还能看见。
+         只看 status 会把「跑完没收下」当成已经处理过 —— 手机上切一下应用再回来，
+         成果就在界面上消失了，大按钮还会写「生成第 N 章细纲」，
+         一点就把刚写好的那份删掉重跑（v0.3.10 修）。 */
+      if (existing.output && !existing.acceptedAt) {
         const parsed = parseDetailOutput(existing.output, fromChapter, DETAIL_BATCH)
         setJob(existing)
         setLive(existing.output)
@@ -196,7 +200,8 @@ export function DetailRunner({ bookId }: { bookId: string }) {
       }
 
       setProject(nextProject)
-      if (job) await jobs.patchJob(job.id, { status: 'done' })
+      /* 打上「收下过」的标记：下次进这个页面就不再翻出来，也不会被当成没做过 */
+      if (job) await jobs.patchJob(job.id, { status: 'done', acceptedAt: Date.now() })
       toast(
         `收下了 ${chapterDrafts.length} 章细纲${withVolume ? '，还有本卷规划' : ''}`
       )

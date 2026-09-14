@@ -84,9 +84,11 @@ export function BookHome({ bookId }: { bookId: string }) {
           ? { info, text: '已定稿', tone: 'done' as Tone }
           : { info, text: '未开始', tone: 'todo' as Tone }
       case 'volume-plan':
+        /* 它不单独跑，是并进「章节细纲」那一批一起出的（拍板第 1 条）。
+           原来写「未开始」，看着像漏了一步、在等它跑，其实是在等细纲那一批收下。 */
         return project.volumePlan.trim()
           ? { info, text: `第 ${project.volumePlanFor} 卷`, tone: 'done' as Tone }
-          : { info, text: '未开始', tone: 'todo' as Tone }
+          : { info, text: '并进细纲', tone: 'todo' as Tone }
       case 'chapter-outline': {
         const count = plans.filter((plan) => plan.outline.trim().length > 0).length
         return count > 0

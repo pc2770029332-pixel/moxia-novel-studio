@@ -185,6 +185,14 @@ export interface AiJob {
   error: string
   /** 已经自动重试过几次 */
   attempts: number
+  /**
+   * 领导点过「收下」的时间。没这个标记 = 这份成果还没落进正式数据。
+   *
+   * ⚠️ 别拿 `status === 'done'` 代替它：跑完的那一刻状态就是 done 了，
+   * 但那时**还没点「收下」**。两个含义不同的东西混在一起用，就会出现
+   * 「跑完没点收下、离开页面再回来，成果在界面上凭空消失」的毛病（v0.3.10 修）。
+   */
+  acceptedAt?: number
   createdAt: number
   updatedAt: number
 }

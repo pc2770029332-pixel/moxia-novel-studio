@@ -808,6 +808,31 @@ if (!resumed.askContinue) problems.push('续写请求里没有「接着写」的
 if (resumed.blocks !== 4) problems.push('接着跑完没有重新拆出 4 块')
 await shot('10-detail-resumed')
 
+/* ★ 跑完但还没点「收下」的那一批，离开页面再回来必须还能看见。
+   （手机上切一下应用、或者随手点回书页再进来，就会重现——
+     原来只在「作业没跑完」时才还原审核界面，跑完没收下的那批一离开就变成
+     「还没有细纲」，看着像白跑了一场，其实是界面不认。） */
+await evalJs(`location.hash = '#/book/${bookId}'; true`)
+await waitFor('.pipeline')
+await evalJs(`location.hash = '#/stage/${bookId}/chapter-outline'; true`)
+await waitFor('.stage-head')
+await sleep(1200) /* 等异步读作业那一步落定，不能更短 */
+const restored = JSON.parse(
+  await evalJs(`JSON.stringify({
+    blocks: document.querySelectorAll('.block-card').length,
+    filled: [...document.querySelectorAll('.block-card__area')].filter((n) => n.value.trim()).length,
+    idle: !!document.querySelector('.ai-bar'),
+    primary: (document.querySelector('.bottom-bar .btn--primary') || {}).textContent || '',
+  })`)
+)
+console.log('  离开再回来：', JSON.stringify(restored))
+if (restored.blocks !== 4) {
+  problems.push(`跑完没点「收下」就离开页面，回来细纲就不见了（只剩 ${restored.blocks} 块）`)
+}
+if (restored.filled !== 4) problems.push('回来以后细纲框里是空的')
+if (!restored.primary.includes('收下')) problems.push('回来以后没有「收下」按钮，等于收不了')
+await shot('10b-detail-restored')
+
 /* 把这批也收下，免得后面报错 */
 await evalJs(`document.querySelector('.bottom-bar .btn--primary').click(); true`)
 await waitForText('.ai-bar', '细纲已经出到第 6 章', 15000)
@@ -1559,7 +1584,15 @@ await evalJs(`(() => {
 })()`)
 await evalJs(`location.hash = '#/stage/${bookId}/outline'; true`)
 await waitForText('.stage-head__name', '全书大纲')
-await clickBottom('重新生成')
+/* 第【6】节故意留了一份「跑完但没点收下」的大纲。v0.3.10 起，这种没落库的成果
+   进页面会正确地还原成审核态（按钮是「重跑」），而不是被当成没做过（按钮是「重新生成」）。
+   两种都得能点着「再跑一遍」，所以按页面上实际出现的按钮来。 */
+const rerunLabel = await evalJs(`(() => {
+  const texts = [...document.querySelectorAll('.bottom-bar .btn')].map((n) => (n.textContent || '').trim())
+  return texts.find((t) => t.includes('重新生成')) || texts.find((t) => t.includes('重跑')) || ''
+})()`)
+console.log('  再跑一遍用的按钮：', JSON.stringify(rerunLabel))
+await clickBottom(rerunLabel || '重新生成')
 await waitForText('.bottom-bar .btn', '收下这份大纲', 40000)
 
 /* 审核态下要摆出「写一句哪里要改」 */

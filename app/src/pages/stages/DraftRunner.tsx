@@ -156,7 +156,8 @@ export function DraftRunner({ bookId }: { bookId: string }) {
     void (async () => {
       const existing = await jobs.findJob(bookId, 'draft', chapterNo)
       if (!alive || !existing) return
-      if (existing.output && existing.status !== 'done') {
+      /* 跑完但还没点「收下」的，回来看必须还能看见（v0.3.10 修，原因见 DetailRunner 同款注释） */
+      if (existing.output && !existing.acceptedAt) {
         const parsed = parseDraftOutput(existing.output)
         setJob(existing)
         setLive(existing.output)
@@ -266,7 +267,7 @@ export function DraftRunner({ bookId }: { bookId: string }) {
         return
       }
       await store.saveChapterDraft(chapter.id, body.trim(), titleText.trim())
-      if (job) await jobs.patchJob(job.id, { status: 'done' })
+      if (job) await jobs.patchJob(job.id, { status: 'done', acceptedAt: Date.now() })
       toast(`第 ${chapterNo} 章初稿已收下（还没进正文，要等润色归档）`)
 
       const list = await loadChapters()

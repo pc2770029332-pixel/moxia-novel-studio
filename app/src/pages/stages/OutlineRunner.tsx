@@ -52,7 +52,8 @@ export function OutlineRunner({ bookId }: { bookId: string }) {
     void (async () => {
       const existing = await jobs.findJob(bookId, 'outline', 0)
       if (!alive || !existing) return
-      if (existing.output && existing.status !== 'done') {
+      /* 跑完但还没点「收下」的，回来看必须还能看见（v0.3.10 修，原因见 DetailRunner 同款注释） */
+      if (existing.output && !existing.acceptedAt) {
         setJob(existing)
         setDraft(existing.output)
         setLive(existing.output)
@@ -148,7 +149,7 @@ export function OutlineRunner({ bookId }: { bookId: string }) {
     try {
       const next = await store.saveProject({ ...project, outline: draft.trim() })
       setProject(next)
-      if (job) await jobs.patchJob(job.id, { status: 'done' })
+      if (job) await jobs.patchJob(job.id, { status: 'done', acceptedAt: Date.now() })
       toast(fresh ? '大纲已收下' : '修改已保存')
       setPhase('idle')
       setJob(null)

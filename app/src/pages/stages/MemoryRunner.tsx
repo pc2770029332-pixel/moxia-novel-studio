@@ -121,7 +121,8 @@ export function MemoryRunner({ bookId }: { bookId: string }) {
     void (async () => {
       const existing = await jobs.findJob(bookId, 'memory', chapterNo)
       if (!alive || !existing) return
-      if (existing.output && existing.status !== 'done') {
+      /* 跑完但还没点「收下」的，回来看必须还能看见（v0.3.10 修，原因见 DetailRunner 同款注释） */
+      if (existing.output && !existing.acceptedAt) {
         setJob(existing)
         setLive(existing.output)
         setCard(parseMemoryOutput(existing.output))
@@ -210,7 +211,7 @@ export function MemoryRunner({ bookId }: { bookId: string }) {
     setBusy(true)
     try {
       await store.saveChapterMemory(bookId, chapterNo, card.trim())
-      if (job) await jobs.patchJob(job.id, { status: 'done' })
+      if (job) await jobs.patchJob(job.id, { status: 'done', acceptedAt: Date.now() })
       toast(`第 ${chapterNo} 章的记忆卡已收下`)
 
       await loadChapters()
