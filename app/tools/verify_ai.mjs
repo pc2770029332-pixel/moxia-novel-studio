@@ -419,6 +419,14 @@ if (!panel.modelPlaceholder.includes('留空')) problems.push('单独设置的�
 if (!panel.baseUrlPlaceholder.includes('留空')) problems.push('单独设置的网关框没写「留空 = 用默认」')
 if (!panel.apiKeyPlaceholder.includes('留空')) problems.push('单独设置的密钥框没写「留空 = 用默认」')
 
+/* 截图要能看到正在验的那块——不然截出来永远只有首屏 */
+await evalJs(`(() => {
+  const node = document.querySelector('.more-toggle[data-role="writer"]')
+  if (node) node.scrollIntoView({ block: 'start' })
+  return true
+})()`)
+await sleep(300)
+
 await shot('settings-role-open')
 
 /* 只填网关、不填密钥 —— 必须有人话提醒 */
