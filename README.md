@@ -223,10 +223,16 @@ https://dafbeb541bf14a6b88747d0de6be71ec.sg.agentos-app.run
 
 ```bash
 cd app
-/usr/local/bin/npm run pack      # 构建并把产物同步到 ../site
+/usr/local/bin/npm run pack                            # 构建并把产物同步到 ../site
+MOXIA_WEB_ROOT=../site /usr/local/bin/npm run verify   # 验「真正要发出去的那一份」
 ```
 
-然后把 `site/` 目录重新发布一次即可（发布是覆盖式的，分享链接不变）。
+最后一步要**在平台上把 `site/` 重新发布一次**（覆盖式，分享链接不变）。
+
+⚠️ **光跑 `pack` 不会自动上线。** 线上跑的是平台上那一份快照：
+`pack` 只把新产物放进本地 `site/`，平台那边不重新发布，手机打开的还是老版本。
+验收脚本支持 `MOXIA_WEB_ROOT=<目录>` 换个根目录跑，所以发之前可以拿 `site/`
+真跑一遍手机视口验收——**验的是领导手机上真正会下载到的那一份**，不是「我以为发出去的」那一份。
 
 ---
 

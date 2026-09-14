@@ -25,7 +25,12 @@ const ORIGIN = `http://127.0.0.1:${WEB_PORT}`
 const OUT = '/tmp/moxia-shots'
 const DOWNLOADS = '/tmp/moxia-downloads'
 const PROFILE = '/tmp/cdp-profile-moxia'
-const DIST = fileURLToPath(new URL('../dist/', import.meta.url))
+/* 默认验收构建产物 dist/。想验收「真正发布出去的那一份」就传：
+     MOXIA_WEB_ROOT=../site npm run verify
+   ——发布完拿它跑一遍，验的才是领导手机上真正会下载到的东西。 */
+const DIST = process.env.MOXIA_WEB_ROOT
+  ? path.resolve(process.env.MOXIA_WEB_ROOT)
+  : fileURLToPath(new URL('../dist/', import.meta.url))
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -40,7 +45,7 @@ const MIME = {
 }
 
 if (!fs.existsSync(path.join(DIST, 'index.html'))) {
-  console.error('没有找到 dist/index.html，请先跑： npm run build')
+  console.error(`没有找到 ${path.join(DIST, 'index.html')}，请先跑： npm run build`)
   process.exit(1)
 }
 
