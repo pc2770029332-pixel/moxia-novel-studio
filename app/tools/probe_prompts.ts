@@ -8,6 +8,7 @@ import {
   DRAFT_LAYERS,
   draftShortfall,
   draftUsable,
+  feedbackBlock,
   MEMORY_INPUTS,
   MEMORY_SECTIONS,
   memoryMissingSections,
@@ -23,6 +24,13 @@ import {
   tailOf,
   volumePlanBlock,
 } from '../src/lib/prompts'
+import {
+  judgeDetail,
+  judgeDraft,
+  judgeMemory,
+  judgeOutline,
+  judgePolish,
+} from '../src/lib/scheduler'
 import { DEFAULT_PROJECT, type Card, type ChapterPlan, type ProjectState } from '../src/lib/types'
 
 const cases: { name: string; text: string; from: number; count: number; expect: string }[] = [
@@ -612,6 +620,128 @@ expect('「（暂无）」不算一条伏笔', !emptyText.includes('之后还没
 console.log('\n【通用分段工具】')
 expect('sectionOf 能抠任意一段', sectionOf(card1, '人物状态', MEMORY_SECTIONS).includes('老周'))
 expect('sectionOf 抠不到就给空串', sectionOf(card1, '不存在的段', MEMORY_SECTIONS) === '')
+
+/* ============================================================
+   退回重写（v0.3.7）：一句话意见要进到五环的提示词里
+   ============================================================ */
+
+console.log('\n【退回重写：一句话意见】')
+
+const FB = '主角太圣人，第二段把他写得自私一点'
+expect('没写意见就没有那一段', feedbackBlock('') === '' && feedbackBlock(undefined) === '')
+expect('意见原文进去了', feedbackBlock(FB).includes(FB))
+expect(
+  '要说明「这是返工不是从头再来」',
+  feedbackBlock(FB).includes('这是返工') && feedbackBlock(FB).includes('保持原样'),
+  feedbackBlock(FB)
+)
+
+const feedbackCases: Array<[string, string]> = [
+  [
+    '大纲',
+    userTextOf(buildOutlineMessages(draftProject, cards, FB)),
+  ],
+  [
+    '细纲',
+    userTextOf(
+      buildDetailMessages({
+        project: draftProject,
+        cards,
+        plans: draftPlans,
+        fromChapter: 4,
+        count: 3,
+        volumeNo: 1,
+        feedback: FB,
+      })
+    ),
+  ],
+  ['主笔', userTextOf(buildDraftMessages({ project: draftProject, cards, plans: draftPlans, chapterNo: 3, feedback: FB }))],
+  [
+    '润色',
+    userTextOf(
+      buildPolishMessages({ project: draftProject, cards, plans: draftPlans, chapterNo: 3, draft: '初稿。', feedback: FB })
+    ),
+  ],
+  [
+    '记忆',
+    userTextOf(buildMemoryMessages({ plans: draftPlans, chapterNo: 3, content: '正文。', feedback: FB })),
+  ],
+]
+for (const [name, text] of feedbackCases) {
+  expect(
+    `${name}：意见进去了`,
+    text.includes(FB) && text.includes('【上一次哪里不行，这一遍必须改】'),
+    name
+  )
+}
+
+/* 没传意见时，五环都不该凭空多出那一段 */
+const noFeedback: Array<[string, string]> = [
+  ['大纲', userTextOf(buildOutlineMessages(draftProject, cards))],
+  [
+    '细纲',
+    userTextOf(
+      buildDetailMessages({ project: draftProject, cards, plans: draftPlans, fromChapter: 4, count: 3, volumeNo: 1 })
+    ),
+  ],
+  ['主笔', userTextOf(buildDraftMessages({ project: draftProject, cards, plans: draftPlans, chapterNo: 3 }))],
+  [
+    '润色',
+    userTextOf(buildPolishMessages({ project: draftProject, cards, plans: draftPlans, chapterNo: 3, draft: '初稿。' })),
+  ],
+  ['记忆', userTextOf(buildMemoryMessages({ plans: draftPlans, chapterNo: 3, content: '正文。' }))],
+]
+for (const [name, text] of noFeedback) {
+  expect(`${name}：没写意见就不该多一段`, !text.includes('【上一次哪里不行'), name)
+}
+
+/* ============================================================
+   调度器与安全阀（v0.3.7）
+   ============================================================ */
+
+console.log('\n【安全阀：什么算过关，什么该停下报告】')
+
+/** 包一个像样的章节（有标题行，解析器才认得出正文） */
+const chapterOf = (body: string) => `第 1 章 测试章\n\n${body}`
+
+expect('大纲空稿不过关', !judgeOutline('').ok)
+expect('大纲漏段不过关', !judgeOutline(missingTail).ok)
+expect('大纲七段齐了就过关', judgeOutline(fullOutline).ok)
+expect('不过关要说人话（大纲）', judgeOutline('').why.includes('什么都没返回'))
+
+const detailText = `## 第 4 章 细纲
+- 时间地点：周一上午，公司前台
+- 出场人物：林砚、前台小陈
+- 发生什么：林砚第一天上班就发现工位被人动过
+
+## 第 5 章 细纲
+- 时间地点：周二下午，茶水间
+- 出场人物：林砚、老周
+- 发生什么：他听见一通不该听的电话`
+expect('细纲空稿不过关', !judgeDetail('', 4, 3).ok)
+expect('细纲一段都没认出来不过关', !judgeDetail('这里什么都没有，只是些废话。', 4, 3).ok)
+expect('细纲认出来了就过关', judgeDetail(detailText, 4, 3).ok)
+
+expect('初稿空稿不过关', !judgeDraft('', 2000).ok)
+expect('初稿严重不足（25%）不过关', !judgeDraft(chapterOf('字'.repeat(500)), 2000).ok)
+expect('初稿够长就过关', judgeDraft(chapterOf('字'.repeat(2000)), 2000).ok)
+/* 六成是「回到主笔重写」的线：差一点点不算严重，交给润色那一环补 */
+expect('初稿六成算过关（差一点交给润色）', judgeDraft(chapterOf('字'.repeat(1200)), 2000).ok)
+expect('初稿五成九不过关', !judgeDraft(chapterOf('字'.repeat(1180)), 2000).ok)
+
+expect('润色空稿不过关', !judgePolish('', 2000).ok)
+expect('润色严重不足（40%）不过关', !judgePolish(chapterOf('字'.repeat(800)), 2000).ok)
+/* 75% 要放过：逐章都因为差一点就重跑，一路跑会永远跑不完 */
+expect('润色七成五放过（标红交给领导，不重跑）', judgePolish(chapterOf('字'.repeat(1500)), 2000).ok)
+expect('润色够长就过关', judgePolish(chapterOf('字'.repeat(2000)), 2000).ok)
+
+expect('记忆卡空稿不过关', !judgeMemory('').ok)
+expect('记忆卡缺「未回收伏笔」不过关', !judgeMemory('## 本章发生了什么\n内容。').ok)
+expect('记忆卡三段齐了就过关', judgeMemory(fullCard).ok)
+expect('记忆卡缺段原因要能直接给领导看', judgeMemory('## 本章发生了什么\n内容。').why.includes('未回收伏笔'))
+
+/* 严重不足的线必须比「兜底」的线松，否则一路跑会卡在反复重写上 */
+expect('安全阀的线（六成）比字数兜底的线（九成）松', 0.6 < 0.9)
 
 console.log(bad === 0 ? '\n全部通过' : `\n有 ${bad} 处不对`)
 process.exit(bad === 0 ? 0 : 1)

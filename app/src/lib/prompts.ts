@@ -119,7 +119,30 @@ const OUTLINE_SYSTEM = `你是一位资深的中文小说策划编辑，擅长�
 3. 用户手填的人物与设定是硬约束，只能补充、不能推翻。
 4. 严格按用户要求的标题分段输出，标题原样照抄，七段一段都不能少。不要写开场白（如「好的」「以下是」），不要解释你的思路，不要在结尾加总结。`
 
-export function buildOutlineMessages(project: ProjectState, cards: Card[]): ChatMessage[] {
+/**
+ * 「退回重写」的那一句话意见。
+ *
+ * 领导看完 AI 的产出，写一句哪里不行，就让 AI 照这个重跑。
+ * 特意强调「这是返工，不是从头再来」——不写这句，模型经常把已经对的地方也重写一遍，
+ * 越改越差（这一步的验收里有一条专门查这句在不在）。
+ */
+export function feedbackBlock(feedback?: string): string {
+  const text = (feedback ?? '').trim()
+  if (!text) return ''
+  return `
+【上一次哪里不行，这一遍必须改】
+作者看完上一版，提了这一条意见：
+「${text}」
+
+照着改。**这是返工，不是从头再来**：上一版里没被这条意见点到的地方，保持原样，别顺手重写。
+`
+}
+
+export function buildOutlineMessages(
+  project: ProjectState,
+  cards: Card[],
+  feedback?: string
+): ChatMessage[] {
   const user = `请为下面这本书写一份全书大纲。
 
 ${briefBlock(project.brief)}
@@ -151,7 +174,8 @@ ${volumeHint(project.brief)}
 主角最后得到了什么、失去了什么。最后一幕是什么画面。
 
 ## 七、伏笔与回收
-5~8 条，每条一行：埋在第 X 章（是什么）→ 第 Y 章回收（怎么收）`
+5~8 条，每条一行：埋在第 X 章（是什么）→ 第 Y 章回收（怎么收）
+${feedbackBlock(feedback)}`
 
   return [
     { role: 'system', content: OUTLINE_SYSTEM },
@@ -211,8 +235,9 @@ export function buildDetailMessages(options: {
   fromChapter: number
   count: number
   volumeNo: number
+  feedback?: string
 }): ChatMessage[] {
-  const { project, cards, plans, fromChapter, count, volumeNo } = options
+  const { project, cards, plans, fromChapter, count, volumeNo, feedback } = options
   const last = fromChapter + count - 1
 
   const chapterTitles = Array.from({ length: count }, (_, index) => {
@@ -257,7 +282,7 @@ ${recentPlansBlock(plans, fromChapter)}
 
 情况二：然后是每一章的细纲，一章一段，格式如下：
 
-${chapterTitles}`
+${chapterTitles}${feedbackBlock(feedback)}`
 
   return [
     { role: 'system', content: DETAIL_SYSTEM },
@@ -469,8 +494,10 @@ export function buildDraftMessages(options: {
   chapterNo: number
   /** 上一章的正文（还没定稿就用初稿），用来接语气与衔接 */
   previousText?: string
+  /** 「退回重写」的一句话意见 */
+  feedback?: string
 }): ChatMessage[] {
-  const { project, cards, plans, chapterNo, previousText = '' } = options
+  const { project, cards, plans, chapterNo, previousText = '', feedback } = options
   const targetWords = targetWordsOf(project)
   const plan = plans.find((item) => item.chapterNo === chapterNo)
   const tail = tailOf(previousText)
@@ -492,7 +519,7 @@ ${foreshadowBlock(project, plans, chapterNo)}
 【本章细纲】
 ${plan?.outline.trim() || '（这一章还没有细纲，请照全书大纲和本卷规划自行安排）'}
 
-${writingRules(project, chapterNo, targetWords)}
+${writingRules(project, chapterNo, targetWords)}${feedbackBlock(feedback)}
 【怎么交稿】
 只输出第 ${chapterNo} 章的正文：第一行写章节标题（形如「第 ${chapterNo} 章 标题」），空一行，然后直接开始写。
 不要重复上面任何标记，不要分节，不要加说明或总结。`
@@ -547,8 +574,10 @@ export function buildPolishMessages(options: {
   chapterNo: number
   /** 主笔交上来的初稿 */
   draft: string
+  /** 「退回重写」的一句话意见 */
+  feedback?: string
 }): ChatMessage[] {
-  const { project, cards, plans, chapterNo, draft } = options
+  const { project, cards, plans, chapterNo, draft, feedback } = options
   const targetWords = targetWordsOf(project)
   const plan = plans.find((item) => item.chapterNo === chapterNo)
   const low = Math.round(targetWords * 0.9)
@@ -571,7 +600,7 @@ ${writingRules(project, chapterNo, targetWords, [
   '- 这一遍是润色定稿：**不改剧情，只改写法**。',
   '- 去 AI 味是第一要务：删掉套话与空泛的情绪概括，换成具体的动作、对话、细节；打散机械的排比与重复句式。',
   `- 字数要补到 ${targetWords} 字左右（${low}–${high} 字），这是硬要求。`,
-])}
+])}${feedbackBlock(feedback)}
 【怎么交稿】
 只输出润色后的完整正文：第一行是章节标题，空一行，然后接正文。
 不要输出修改说明、不要两版对照、不要加注释。`
@@ -622,8 +651,10 @@ export function buildMemoryMessages(options: {
   chapterNo: number
   /** 这一章的定稿正文 */
   content: string
+  /** 「退回重写」的一句话意见 */
+  feedback?: string
 }): ChatMessage[] {
-  const { plans, chapterNo, content } = options
+  const { plans, chapterNo, content, feedback } = options
   const plan = plans.find((item) => item.chapterNo === chapterNo)
 
   /* 滚动压缩：只带上**上一章**那一张卡，让记忆官在上面增删，不把历史全塞回去 */
@@ -646,7 +677,7 @@ ${plan?.outline.trim() || '（这一章还没有细纲）'}
 
 【本章正文】
 ${content.trim() || '（这一章还没有正文）'}
-
+${feedbackBlock(feedback)}
 【输出格式】
 严格按下面的三个标题输出，标题原样照抄，一段都不能少：
 

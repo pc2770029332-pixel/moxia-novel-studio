@@ -5,14 +5,29 @@ import { IconBack, IconPlay, IconSpark, IconStop } from '../../components/icons'
 import * as store from '../../lib/store'
 import * as jobs from '../../lib/jobs'
 import { abortJob, continueJob, runJob } from '../../lib/runner'
-import { describeAiError, type ChatMessage } from '../../lib/ai'
+import { describeAiError } from '../../lib/ai'
 import { isAiReady, modelForRole, useAiConfig } from '../../lib/aiConfig'
 import { buildDraftMessages, draftShortfall, parseDraftOutput, targetWordsOf } from '../../lib/prompts'
+import { judgeDraft } from '../../lib/scheduler'
 import { navigate } from '../../lib/router'
 import { countChars, errorMessage } from '../../lib/text'
 import { toast } from '../../lib/toast'
 import type { AiJob, Chapter } from '../../lib/types'
-import { AiNotice, AutoArea, RunningBar, StageHead, reachOf, useStageData, useThrottledPaint, type Phase } from './shared'
+import {
+  AiNotice,
+  AutoArea,
+  AutoBanner,
+  FeedbackRow,
+  RunningBar,
+  StageHead,
+  reachOf,
+  resumeLabel,
+  resumeMode,
+  useStageData,
+  useThrottledPaint,
+  type Phase,
+} from './shared'
+import { useAutoPilot } from './useAutoPilot'
 
 /* ------------------------------------------------------------ 主笔创作 */
 
@@ -32,6 +47,8 @@ export function DraftRunner({ bookId }: { bookId: string }) {
   const paint = useThrottledPaint()
 
   const [chapters, setChapters] = useState<Chapter[]>([])
+  /** 章节行读回来了没（见下面那个默认选章的坑） */
+  const [chaptersLoaded, setChaptersLoaded] = useState(false)
   const [chapterNo, setChapterNo] = useState(0)
   const [phase, setPhase] = useState<Phase>('idle')
   const [live, setLive] = useState('')
@@ -51,6 +68,7 @@ export function DraftRunner({ bookId }: { bookId: string }) {
     if (outlineReach > 0) await store.ensureChapterAt(bookId, outlineReach)
     const list = await store.listChaptersInOrder(bookId)
     setChapters(list)
+    setChaptersLoaded(true)
     return list
   }, [bookId, outlineReach])
 
@@ -77,13 +95,22 @@ export function DraftRunner({ bookId }: { bookId: string }) {
     [plans, chapters]
   )
 
-  /* 默认停在「第一个还没写的章」；没有就停在最后一章 */
+  /**
+   * 默认停在「第一个还没写的章」；没有就停在最后一章。
+   *
+   * ⚠️ 一定要等 `chapters` 真的读回来再算。这里的 `targets` 是从 `plans`（细纲）铺出来的，
+   * 而「写没写过」看得是 `chapters` 里的 draft / content。章节还没到手时，
+   * 每一章看起来都是「没写过」，第一个待办就被算成第 1 章；
+   * 偏偏下面那句「已经选中的章还在列表里就别动」会让这个错一直错下去——
+   * 于是 AI 该写第 4 章，页面却死死停在第 1 章。
+   * （第 6 步的调度器验收抓到的就是这个：一路跑卡在「主笔创作 第 1 章」不动。）
+   */
   useEffect(() => {
-    if (targets.length === 0) return
+    if (!chaptersLoaded || targets.length === 0) return
     if (targets.some((item) => item.chapterNo === chapterNo)) return
     const pending = targets.find((item) => !item.draft.trim() && !item.content.trim())
     setChapterNo((pending ?? targets[targets.length - 1]).chapterNo)
-  }, [targets, chapterNo])
+  }, [chaptersLoaded, targets, chapterNo])
 
   const current = targets.find((item) => item.chapterNo === chapterNo)
   const savedDraft = current?.draft ?? ''
@@ -96,14 +123,6 @@ export function DraftRunner({ bookId }: { bookId: string }) {
     if (!previous) return ''
     return previous.content.trim() || previous.draft || ''
   }, [chapters, chapterNo])
-
-  const messages = useMemo<ChatMessage[]>(
-    () =>
-      project
-        ? buildDraftMessages({ project, cards, plans, chapterNo, previousText })
-        : [],
-    [project, cards, plans, chapterNo, previousText]
-  )
 
   /* 不在跑也不在审的时候，框里显示的就是已经收下的那份 */
   useEffect(() => {
@@ -135,7 +154,7 @@ export function DraftRunner({ bookId }: { bookId: string }) {
     }
   }, [bookId, ready, chapterNo])
 
-  const run = async (mode: 'fresh' | 'continue' | 'restart') => {
+  const run = async (mode: 'fresh' | 'continue' | 'restart', fb = '') => {
     if (!project || !current || busy) return
     if (!hasOutline) {
       toast('先把全书大纲跑了，主笔才知道整本要写什么')
@@ -149,12 +168,21 @@ export function DraftRunner({ bookId }: { bookId: string }) {
       toast('这一环还没指定模型，去设置里挑一个')
       return
     }
+    /* 现拼提示词：领导刚写完「退回重写」的意见，走 state 会慢一拍 */
+    const built = buildDraftMessages({
+      project,
+      cards,
+      plans,
+      chapterNo,
+      previousText,
+      feedback: fb,
+    })
     setBusy(true)
     setError('')
     setPhase('running')
     setLive('')
     try {
-      const userText = messages.find((message) => message.role === 'user')?.content ?? ''
+      const userText = built.find((message) => message.role === 'user')?.content ?? ''
       let target = job
       if (mode === 'fresh' || !target) {
         const old = await jobs.findJob(bookId, 'draft', chapterNo)
@@ -168,8 +196,8 @@ export function DraftRunner({ bookId }: { bookId: string }) {
           model,
         })
       } else if (mode === 'restart') {
-        await jobs.patchJob(target.id, { output: '', error: '' })
-        target = { ...target, output: '', error: '' }
+        await jobs.patchJob(target.id, { output: '', error: '', prompt: userText })
+        target = { ...target, output: '', error: '', prompt: userText }
       }
       setJob(target)
 
@@ -179,8 +207,8 @@ export function DraftRunner({ bookId }: { bookId: string }) {
       }
       const finished =
         mode === 'continue' && target.output
-          ? await continueJob(target, ai, messages, onUpdate)
-          : await runJob({ job: target, config: ai, messages, onUpdate })
+          ? await continueJob(target, ai, built, onUpdate)
+          : await runJob({ job: target, config: ai, messages: built, onUpdate })
 
       setLive(finished.output)
       const parsed = parseDraftOutput(finished.output)
@@ -255,6 +283,27 @@ export function DraftRunner({ bookId }: { bookId: string }) {
     setChapterNo(no)
   }
 
+  /* ⚠️ hook 必须在 `if (!ready)` 之前调用：早返回会让两轮的 hook 数量不一样，
+     React 会直接报「Rendered more hooks than during the previous render」把页面整片打白。
+     所以 targetWords 也一起提到前面来。 */
+  const targetWords = project ? targetWordsOf(project) : 0
+
+  /* 全自动：轮到这一章就自己跑，跑完让安全阀看一眼 */
+  useAutoPilot({
+    bookId,
+    stage: 'draft',
+    chapterNo,
+    ready,
+    busy,
+    phase,
+    output: phase === 'review' ? live : '',
+    done: Boolean(savedDraft.trim()),
+    needsReview: Boolean(project?.review['draft']),
+    judge: (text) => judgeDraft(text, targetWords),
+    start: (mode) => void run(mode),
+    accept: () => accept(),
+  })
+
   if (!ready) {
     return (
       <div className="app">
@@ -266,7 +315,6 @@ export function DraftRunner({ bookId }: { bookId: string }) {
     )
   }
 
-  const targetWords = project ? targetWordsOf(project) : 0
   const showing = phase === 'running' ? live : body
   const editable = phase !== 'running'
   const draftChars = countChars(phase === 'review' ? body : showing)
@@ -275,6 +323,8 @@ export function DraftRunner({ bookId }: { bookId: string }) {
   const wrongChapter = phase === 'review' && writtenNo > 0 && writtenNo !== chapterNo
   const dirty = phase === 'idle' && Boolean(savedDraft) && body.trim() !== savedDraft.trim()
   const pendingCount = targets.filter((item) => !item.draft.trim() && !item.content.trim()).length
+  /** 有细纲但章节行还没读回来（这一刻的「待办」是不可信的，别急着显示） */
+  const chaptersPending = targets.length > 0 && !chaptersLoaded
 
   return (
     <div className="app">
@@ -294,6 +344,7 @@ export function DraftRunner({ bookId }: { bookId: string }) {
       />
 
       <div className="page">
+        <AutoBanner stage="draft" chapterNo={chapterNo} />
         <StageHead stage="draft" model={model} />
 
         {!isAiReady(ai) ? <AiNotice /> : null}
@@ -462,9 +513,13 @@ export function DraftRunner({ bookId }: { bookId: string }) {
           </>
         ) : null}
 
+        {phase === 'review' ? (
+          <FeedbackRow disabled={busy} onSend={(fb) => void run('restart', fb)} />
+        ) : null}
+
         <div className="hint-box">
           {phase === 'review'
-            ? '初稿在框里，可以直接改。点「收下这章初稿」才会存下来——存的是初稿，不会动正文。'
+            ? '初稿在框里，可以直接改。点「收下这章初稿」才会存下来——存的是初稿，不会动正文。不满意就在下面写一句哪里要改，让它照着重写。'
             : phase === 'running'
               ? '正在写。一章一次跑，断了已经写好的部分会留着，可以接着写。'
               : pendingCount > 0
@@ -486,9 +541,9 @@ export function DraftRunner({ bookId }: { bookId: string }) {
               type="button"
               className="btn btn--ghost"
               disabled={busy}
-              onClick={() => void run(job && job.output ? 'continue' : 'restart')}
+              onClick={() => void run(resumeMode(job))}
             >
-              {job && job.output ? '接着写' : '重跑'}
+              {resumeLabel(job)}
             </button>
             <button
               type="button"
@@ -525,7 +580,14 @@ export function DraftRunner({ bookId }: { bookId: string }) {
             disabled={busy || !current || !hasOutline}
             onClick={() => void run('fresh')}
           >
-            <IconPlay size={18} /> 让主笔写第 {chapterNo} 章
+            {/* 章节还没读回来时 chapterNo 是 0，别让按钮写「第 0 章」。
+                区分「还没读完」和「真没得写」，不然没有细纲时会一直说正在读取。 */}
+            <IconPlay size={18} />{' '}
+            {chaptersPending
+              ? '正在读取…'
+              : current
+                ? `让主笔写第 ${chapterNo} 章`
+                : '还没有可写的章'}
           </button>
         )}
       </div>

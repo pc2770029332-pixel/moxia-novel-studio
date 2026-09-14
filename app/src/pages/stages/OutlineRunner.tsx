@@ -1,18 +1,32 @@
 /** 全书大纲环节（一本书跑一次）。 */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { TopBar } from '../../components/ui'
 import { IconBack, IconPlay, IconSpark, IconStop } from '../../components/icons'
 import * as store from '../../lib/store'
 import * as jobs from '../../lib/jobs'
 import { abortJob, continueJob, runJob } from '../../lib/runner'
-import { describeAiError, type ChatMessage } from '../../lib/ai'
+import { describeAiError } from '../../lib/ai'
 import { isAiReady, modelForRole, useAiConfig } from '../../lib/aiConfig'
 import { buildOutlineMessages, outlineMissingSections } from '../../lib/prompts'
+import { judgeOutline } from '../../lib/scheduler'
 import { navigate } from '../../lib/router'
 import { countChars, errorMessage } from '../../lib/text'
 import { toast } from '../../lib/toast'
 import type { AiJob } from '../../lib/types'
-import { AiNotice, AutoArea, RunningBar, StageHead, useStageData, useThrottledPaint, type Phase } from './shared'
+import {
+  AiNotice,
+  AutoArea,
+  AutoBanner,
+  FeedbackRow,
+  RunningBar,
+  StageHead,
+  resumeLabel,
+  resumeMode,
+  useStageData,
+  useThrottledPaint,
+  type Phase,
+} from './shared'
+import { useAutoPilot } from './useAutoPilot'
 
 /* ------------------------------------------------------------ 全书大纲 */
 
@@ -55,12 +69,13 @@ export function OutlineRunner({ bookId }: { bookId: string }) {
     if (phase === 'idle' && ready) setDraft(saved)
   }, [phase, ready, saved])
 
-  const messages = useMemo<ChatMessage[]>(
-    () => (project ? buildOutlineMessages(project, cards) : []),
-    [project, cards]
-  )
-
-  const run = async (mode: 'fresh' | 'continue' | 'restart') => {
+  /**
+   * 跑一轮。`fb` 是「退回重写」的那一句话意见。
+   *
+   * 提示词在这里现拼，不靠 useMemo —— 领导刚写完意见就点按钮，
+   * 走 state 会慢一拍，AI 收到的是没有意见的那一版（白白重跑一次）。
+   */
+  const run = async (mode: 'fresh' | 'continue' | 'restart', fb = '') => {
     if (!project || busy) return
     if (!isAiReady(ai)) {
       toast('先去设置里配好网关和密钥')
@@ -70,12 +85,13 @@ export function OutlineRunner({ bookId }: { bookId: string }) {
       toast('这一环还没指定模型，去设置里挑一个')
       return
     }
+    const built = buildOutlineMessages(project, cards, fb)
     setBusy(true)
     setError('')
     setPhase('running')
     setLive('')
     try {
-      const userText = messages.find((message) => message.role === 'user')?.content ?? ''
+      const userText = built.find((message) => message.role === 'user')?.content ?? ''
       let target = job
       if (mode === 'fresh' || !target) {
         const old = await jobs.findJob(bookId, 'outline', 0)
@@ -89,8 +105,8 @@ export function OutlineRunner({ bookId }: { bookId: string }) {
           model,
         })
       } else if (mode === 'restart') {
-        await jobs.patchJob(target.id, { output: '', error: '' })
-        target = { ...target, output: '', error: '' }
+        await jobs.patchJob(target.id, { output: '', error: '', prompt: userText })
+        target = { ...target, output: '', error: '', prompt: userText }
       }
       setJob(target)
 
@@ -100,8 +116,8 @@ export function OutlineRunner({ bookId }: { bookId: string }) {
       }
       const finished =
         mode === 'continue' && target.output
-          ? await continueJob(target, ai, messages, onUpdate)
-          : await runJob({ job: target, config: ai, messages, onUpdate })
+          ? await continueJob(target, ai, built, onUpdate)
+          : await runJob({ job: target, config: ai, messages: built, onUpdate })
 
       setLive(finished.output)
       setDraft(finished.output)
@@ -144,6 +160,22 @@ export function OutlineRunner({ bookId }: { bookId: string }) {
     }
   }
 
+  /* 全自动：轮到这一环就自己跑，跑完让安全阀看一眼 */
+  useAutoPilot({
+    bookId,
+    stage: 'outline',
+    chapterNo: 0,
+    ready,
+    busy,
+    phase,
+    output: phase === 'review' ? draft : '',
+    done: Boolean(saved),
+    needsReview: Boolean(project?.review['outline']),
+    judge: judgeOutline,
+    start: (mode) => void run(mode),
+    accept: () => saveOutline(true),
+  })
+
   if (!ready) {
     return (
       <div className="app">
@@ -154,7 +186,6 @@ export function OutlineRunner({ bookId }: { bookId: string }) {
       </div>
     )
   }
-
   const showing = phase === 'running' ? live : draft
   const editable = phase !== 'running'
   const dirty = phase === 'idle' && Boolean(saved) && draft.trim() !== saved
@@ -179,6 +210,7 @@ export function OutlineRunner({ bookId }: { bookId: string }) {
       />
 
       <div className="page">
+        <AutoBanner stage="outline" chapterNo={0} />
         <StageHead stage="outline" model={model} />
 
         {!isAiReady(ai) ? <AiNotice /> : null}
@@ -230,9 +262,13 @@ export function OutlineRunner({ bookId }: { bookId: string }) {
           </div>
         )}
 
+        {phase === 'review' ? (
+          <FeedbackRow disabled={busy} onSend={(fb) => void run('restart', fb)} />
+        ) : null}
+
         <div className="hint-box">
           {phase === 'review'
-            ? 'AI 写完了。你可以直接在上面改，改完点「收下」才会正式保存。不满意就点「重跑」。'
+            ? 'AI 写完了。你可以直接在上面改，改完点「收下」才会正式保存。不满意就点「重跑」，或者在上面写一句哪里要改，让它照着重写。'
             : phase === 'running'
               ? '正在写。手机上息屏、切后台、换网络都可能把请求掐断——断了已经写好的部分会留着，可以接着跑。'
               : saved
@@ -252,9 +288,9 @@ export function OutlineRunner({ bookId }: { bookId: string }) {
               type="button"
               className="btn btn--ghost"
               disabled={busy}
-              onClick={() => void run(job && job.output ? 'continue' : 'restart')}
+              onClick={() => void run(resumeMode(job))}
             >
-              {job && job.output ? '接着写' : '重跑'}
+              {resumeLabel(job)}
             </button>
             <button
               type="button"

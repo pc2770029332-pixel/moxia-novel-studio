@@ -7,10 +7,13 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { pauseAutoRun, useAutoRun } from '../../lib/autoRun'
 import { navigate } from '../../lib/router'
 import * as store from '../../lib/store'
+import { toast } from '../../lib/toast'
 import {
   STAGES,
+  type AiJob,
   type Book,
   type Card,
   type ChapterPlan,
@@ -107,6 +110,119 @@ export function AutoArea({
       spellCheck={false}
       onChange={(event) => onChange?.(event.target.value)}
     />
+  )
+}
+
+/* ------------------------------------------------------------ 一路跑 / 退回重写 */
+
+/**
+ * 「接着写」还是「重跑」。
+ *
+ * 只有**断了**（暂停 / 出错）才该说「接着写」——那才是把半截稿子续下去。
+ * 跑完了还写「接着写」，领导一点就会在已经写完的正文后面又续一截，
+ * 越接越乱（v0.3.6 之前五个环节都是这么写的，这一步顺手改掉）。
+ */
+export function resumeLabel(job: AiJob | null): string {
+  if (!job || !job.output) return '重跑'
+  return job.status === 'paused' || job.status === 'error' ? '接着写' : '重跑'
+}
+
+export function resumeMode(job: AiJob | null): 'continue' | 'restart' {
+  if (!job || !job.output) return 'restart'
+  return job.status === 'paused' || job.status === 'error' ? 'continue' : 'restart'
+}
+
+/**
+ * 一路跑的横幅。挂在每个环节页面的顶上。
+ *
+ * 标题永远是「这一环该干什么」+「还剩几步没做」，让领导一眼知道机器在替他干什么。
+ */
+export function AutoBanner({ stage, chapterNo }: { stage: StageKey; chapterNo: number }) {
+  const auto = useAutoRun()
+  if (!auto.bookId) return null
+
+  /* 停住 / 等审核的那句话最要紧，先摆出来 */
+  if (auto.note) {
+    return (
+      <div className="auto-banner auto-banner--halt">
+        <span className="auto-banner__title">
+          {auto.waiting ? '到你点头了' : '一路跑停住了'}
+        </span>
+        <span className="auto-banner__note">{auto.note}</span>
+        {auto.active ? (
+          <button type="button" className="mini" onClick={() => void pauseAutoRun()}>
+            暂停
+          </button>
+        ) : null}
+      </div>
+    )
+  }
+
+  const here = auto.stage === stage
+  return (
+    <div className="auto-banner">
+      <span className="pulse" />
+      <span className="auto-banner__title">一路跑：第 {auto.steps + 1} 步</span>
+      <span className="auto-banner__note">
+        {here
+          ? chapterNo > 0
+            ? `正在跑第 ${chapterNo} 章的「${stageInfoOf(stage).label}」`
+            : `正在跑「${stageInfoOf(stage).label}」`
+          : `轮到「${auto.stage ? stageInfoOf(auto.stage).label : ''}」了，正在跳过去`}
+      </span>
+      <button type="button" className="mini" onClick={() => void pauseAutoRun()}>
+        暂停
+      </button>
+    </div>
+  )
+}
+
+/**
+ * 「退回重写（附一句话意见）」。
+ *
+ * 审核态下摆出来：领导写一句哪里不行，点「退回重写」，这一句会进到提示词里
+ * （`feedbackBlock()`），AI 照着重写一遍。
+ * 不写意见就点，会提示他先写一句——不然跟「重跑」没区别，白花额度。
+ */
+export function FeedbackRow({
+  disabled,
+  onSend,
+}: {
+  disabled: boolean
+  onSend: (feedback: string) => void
+}) {
+  const [text, setText] = useState('')
+
+  const send = () => {
+    const trimmed = text.trim()
+    if (!trimmed) {
+      toast('先写一句哪里不行，AI 才知道往哪儿改')
+      return
+    }
+    setText('')
+    onSend(trimmed)
+  }
+
+  return (
+    <div className="feedback">
+      <div className="feedback__hint">不满意？写一句哪里要改，让 AI 照这个重写：</div>
+      <div className="feedback__row">
+        <input
+          className="input feedback__input"
+          value={text}
+          placeholder="例如：主角太圣人，写得自私一点"
+          spellCheck={false}
+          disabled={disabled}
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') send()
+          }}
+        />
+        <button type="button" className="btn btn--ghost" disabled={disabled} onClick={send}>
+          退回重写
+        </button>
+      </div>
+    </div>
   )
 }
 

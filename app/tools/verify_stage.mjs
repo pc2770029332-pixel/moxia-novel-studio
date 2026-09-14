@@ -163,6 +163,14 @@ async function shot(name) {
 const HELPERS = `
 window.__byText = (selector, text) =>
   [...document.querySelectorAll(selector)].find((n) => (n.textContent || '').trim() === text) || null
+/* 给 React 的受控输入框赋值：必须走原生 setter + input 事件。
+   直接改 .value 不会触发 onChange，React 那边看到的还是空的。 */
+window.__setValue = (el, value) => {
+  const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value').set
+  setter.call(el, value)
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+}
 window.__overflow = () =>
   document.documentElement.scrollWidth - document.documentElement.clientWidth
 window.__check = (label) => JSON.stringify({
@@ -211,6 +219,27 @@ const clickBottom = (needle) =>
     if (!node) throw new Error('底部没有「' + ${JSON.stringify(needle)} + '」这个按钮')
     node.click()
     return true
+  })()`)
+
+/** 假网关一共收到几个请求 */
+const callCount = async () => Number(await evalJs('window.__mock.calls.length'))
+
+/** 等第 count 个请求真的发出去（不要睡固定毫秒） */
+async function waitForCalls(count, timeout = 25000) {
+  const deadline = Date.now() + timeout
+  for (;;) {
+    const now = await callCount()
+    if (now >= count) return now
+    if (Date.now() > deadline) throw new Error(`等不到第 ${count} 个请求（现在只有 ${now} 个）`)
+    await sleep(150)
+  }
+}
+
+/** 最近一次请求的 messages 全文 */
+const lastRequestText = () =>
+  evalJs(`(() => {
+    const call = window.__mock.calls[window.__mock.calls.length - 1]
+    return ((call.body && call.body.messages) || []).map((m) => m.content).join('\\n')
   })()`)
 
 const checkOverflow = async (label) => {
@@ -265,10 +294,14 @@ const MOCK = `
     }
 
     const isContinuation = ((body && body.messages) || []).some((m) => m.role === 'assistant')
+    /* reply 可以是字符串，也可以传函数（按请求内容决定回什么）。
+       「一路跑」那一节要一口气跑完好几个环节，得让假网关认得出每一环问的是什么。 */
     const reply =
       isContinuation && window.__mock.continuationReply
         ? window.__mock.continuationReply
-        : window.__mock.reply || ''
+        : typeof window.__mock.reply === 'function'
+          ? window.__mock.reply(body || {}) || ''
+          : window.__mock.reply || ''
     const size = window.__mock.chunkSize
     const chunks = reply.match(new RegExp('[\\\\s\\\\S]{1,' + size + '}', 'g')) || []
     const enc = new TextEncoder()
@@ -868,6 +901,8 @@ await evalJs(`(() => {
 })()`)
 await evalJs(`location.hash = '#/stage/${bookId}/draft'; true`)
 await waitFor('.stage-head')
+/* 章节行是从库里异步读回来的，等按钮文字定下来再取样（不要用睡固定毫秒） */
+await waitForText('.bottom-bar .btn', '让主笔写第', 15000)
 await checkOverflow('主笔页-初始')
 
 const draftIdle = JSON.parse(
@@ -1120,12 +1155,26 @@ await evalJs(`location.hash = '#/book/${bookId}'; true`)
 await waitFor('.pipeline')
 await evalJs(`location.hash = '#/stage/${bookId}/draft'; true`)
 await waitFor('.stage-head')
-await evalJs(`(() => {
+const clickedChapter1 = await evalJs(`(() => {
   const item = [...document.querySelectorAll('.list__item')].find((n) => n.textContent.includes('第 1 章'))
-  if (item) item.click()
+  if (!item) return false
+  item.click()
   return true
 })()`)
-await waitFor('.block-card__name')
+console.log('  点到第 1 章了吗 =', clickedChapter1)
+try {
+  await waitFor('.block-card__name', 8000)
+} catch {
+  const dump = await evalJs(`JSON.stringify({
+    hash: location.hash,
+    head: (document.querySelector('.stage-head__name') || {}).textContent || '',
+    buttons: [...document.querySelectorAll('.bottom-bar .btn')].map((n) => n.textContent.trim()),
+    placeholder: (document.querySelector('.ai-placeholder__title') || {}).textContent || '',
+    listRows: [...document.querySelectorAll('.list__item .list__title')].map((n) => n.textContent.trim()),
+    areaLen: (document.querySelector('.block-card__area') || {}).value ? document.querySelector('.block-card__area').value.length : -1,
+  })`)
+  throw new Error('第 1 章的初稿没显示出来：' + dump)
+}
 
 await send('Emulation.setAutoDarkModeOverride', { enabled: true })
 await evalJs(`(async () => {
@@ -1457,12 +1506,25 @@ console.log('\n  串联验证：第 1 章的记忆卡 → 第 5 章主笔的伏�
 await evalJs(`window.__mock.reply = ${JSON.stringify('第 5 章 试探\n\n他把名单折好，塞进内兜。')}; true`)
 await evalJs(`location.hash = '#/stage/${bookId}/draft'; true`)
 await waitForText('.stage-head__name', '主笔创作')
-await evalJs(`(() => {
+const picked5 = await evalJs(`(() => {
   const item = [...document.querySelectorAll('.list__item')].find((n) => n.textContent.includes('第 5 章'))
-  if (item) item.click()
+  if (!item) return false
+  item.click()
   return true
 })()`)
-await waitForText('.bottom-bar .btn', '让主笔写第 5 章', 15000)
+console.log('  选到第 5 章了吗 =', picked5)
+try {
+  await waitForText('.bottom-bar .btn', '让主笔写第 5 章', 10000)
+} catch {
+  const dump = await evalJs(`JSON.stringify({
+    hash: location.hash,
+    buttons: [...document.querySelectorAll('.bottom-bar .btn')].map((n) => n.textContent.trim()),
+    placeholder: (document.querySelector('.ai-placeholder__title') || {}).textContent || '',
+    rows: [...document.querySelectorAll('.list__item .list__title')].map((n) => n.textContent.trim()),
+    bar: (document.querySelector('.ai-bar') || {}).textContent || '',
+  })`)
+  throw new Error('第 5 章没选上：' + dump)
+}
 await clickBottom('让主笔写第 5 章')
 await waitForText('.bottom-bar .btn', '收下这章初稿', 40000)
 
@@ -1482,6 +1544,461 @@ if (!chain.foreshadow) problems.push('★ 第 1 章记忆卡里的伏笔没有�
 if (!chain.recap) problems.push('第 1 章记忆卡的人物状态没有进到第 5 章的「前情提要」')
 if (!chain.hasPlanBlock) problems.push('第 5 章的请求里没有细纲层')
 await shot('33-chain-memory-to-draft')
+
+/* ---------------------------------------------------------- 退回重写 */
+
+console.log('\n【11】退回重写（附一句话意见）')
+
+const FEEDBACK = '主角太圣人，第二段把他写得自私一点'
+
+await evalJs(`(() => {
+  window.__mock.mode = 'sse'
+  window.__mock.stallAfter = -1
+  window.__mock.reply = ${JSON.stringify(OUTLINE_REPLY)}
+  return true
+})()`)
+await evalJs(`location.hash = '#/stage/${bookId}/outline'; true`)
+await waitForText('.stage-head__name', '全书大纲')
+await clickBottom('重新生成')
+await waitForText('.bottom-bar .btn', '收下这份大纲', 40000)
+
+/* 审核态下要摆出「写一句哪里要改」 */
+const feedbackUi = JSON.parse(
+  await evalJs(`JSON.stringify({
+    hasInput: !!document.querySelector('.feedback__input'),
+    hasButton: !!document.querySelector('.feedback .btn'),
+    hint: (document.querySelector('.feedback__hint') || {}).textContent || '',
+  })`)
+)
+console.log('  意见栏：', JSON.stringify(feedbackUi))
+if (!feedbackUi.hasInput || !feedbackUi.hasButton) problems.push('审核态没有「退回重写」的输入框')
+await shot('34-feedback-row')
+
+/* 空着点：只该提示一句，不能白跑一次（白跑就是白花额度） */
+const before = await callCount()
+await evalJs(`document.querySelector('.feedback .btn').click(); true`)
+await sleep(700)
+const toastText = await evalJs(`(document.querySelector('.toast') || {}).textContent || ''`)
+const afterEmpty = await callCount()
+console.log('  空着点：', JSON.stringify({ toast: toastText, requests: afterEmpty - before }))
+if (afterEmpty !== before) problems.push('意见空着点「退回重写」不该真的重跑')
+if (!toastText.includes('写一句')) problems.push('意见空着点「退回重写」没有提示：' + toastText)
+
+/* 写了意见再点：这一句必须进到提示词里 */
+await evalJs(`window.__setValue(document.querySelector('.feedback__input'), ${JSON.stringify(FEEDBACK)}); true`)
+await sleep(250)
+await evalJs(`document.querySelector('.feedback .btn').click(); true`)
+await waitForCalls(before + 1)
+await waitForText('.bottom-bar .btn', '收下这份大纲', 40000)
+
+const sentFeedback = await lastRequestText()
+const feedbackSent = JSON.parse(
+  await evalJs(`JSON.stringify({
+    input: document.querySelector('.feedback__input') ? document.querySelector('.feedback__input').value : 'x',
+    stillReview: [...document.querySelectorAll('.bottom-bar .btn')].map((n) => n.textContent.trim()),
+  })`)
+)
+console.log(
+  '  意见进去了：',
+  JSON.stringify({
+    hasBlock: sentFeedback.includes('【上一次哪里不行，这一遍必须改】'),
+    hasText: sentFeedback.includes(FEEDBACK),
+    hasRework: sentFeedback.includes('这是返工'),
+    inputCleared: feedbackSent.input === '',
+    buttons: feedbackSent.stillReview,
+  })
+)
+if (!sentFeedback.includes('【上一次哪里不行，这一遍必须改】')) {
+  problems.push('★ 退回重写：提示词里没有那一句意见的段落')
+}
+if (!sentFeedback.includes(FEEDBACK)) problems.push('★ 退回重写：领导写的那句话没进提示词')
+if (!sentFeedback.includes('这是返工')) problems.push('退回重写：没告诉 AI「这是返工，别从头重写」')
+if (feedbackSent.input !== '') problems.push('退回重写之后输入框没有清空')
+await shot('35-feedback-sent')
+
+/* 重跑（不带意见）不该多出那一段——不然「重跑」和「退回重写」就没区别了 */
+const beforePlain = await callCount()
+await clickBottom('重跑')
+await waitForCalls(beforePlain + 1)
+await waitForText('.bottom-bar .btn', '收下这份大纲', 40000)
+const plainText = await lastRequestText()
+console.log('  光点重跑：', JSON.stringify({ hasFeedbackBlock: plainText.includes('【上一次哪里不行') }))
+if (plainText.includes('【上一次哪里不行')) problems.push('光点「重跑」不该带上上一句意见')
+
+/* ---------------------------------------------------------- 全自动一路跑 */
+
+/* ---------------------------------------------------------- 一路跑 */
+/* ---------------------------------------------------------- 一路跑 */
+
+console.log('\n【12】一路跑（调度器 + 细开关 + 审核点 + 安全阀 + 暂停）')
+
+/* 先看调度器算出来的下一步对不对 */
+const planned = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const mod = await import('/src/lib/scheduler.ts')
+    const project = await store.getProject(${JSON.stringify(bookId)})
+    const task = await mod.nextTask(${JSON.stringify(bookId)})
+    return JSON.stringify({ task, total: project.brief.totalChapters, review: project.review, auto: project.auto })
+  })()`)
+)
+console.log('  调度器算的下一步：', JSON.stringify(planned.task))
+if (!planned.task) problems.push('调度器没算出下一步（这本书应当还没写完）')
+
+/* 书页上要有「一路跑下去」，而且「继续写」还得是第一个按钮（写作页入口不能被挤掉） */
+await evalJs(`location.hash = '#/book/${bookId}'; true`)
+await waitFor('.pipeline')
+const bookBar = await evalJs(
+  `[...document.querySelectorAll('.bottom-bar .btn')].map((n) => n.textContent.trim())`
+)
+const switches = JSON.parse(
+  await evalJs(`JSON.stringify({
+    rows: [...document.querySelectorAll('.rev-switch')].length,
+    on: [...document.querySelectorAll('.rev-switch--on')].length,
+    autoFirst: !!document.querySelector('.switch'),
+  })`)
+)
+console.log('  书页底栏：', JSON.stringify(bookBar))
+console.log('  细开关：', JSON.stringify(switches))
+if (!bookBar[0].includes('继续写')) problems.push('书页第一个按钮必须还是「继续写」，别把写作入口挤掉')
+if (!bookBar.some((b) => b.includes('一路跑'))) problems.push('书页上没有「一路跑下去」')
+if (switches.rows !== 5) problems.push(`细分审核开关应当有 5 个，实际 ${switches.rows}`)
+if (!switches.autoFirst) problems.push('「全自动」那个总开关不见了')
+await checkOverflow('书页-一路跑')
+await shot('36-book-auto')
+
+/* 拨一个细开关，看它真落库 */
+const flipReview = (label) =>
+  evalJs(`(() => {
+    const row = [...document.querySelectorAll('.list__item')]
+      .find((n) => (n.textContent || '').includes(${JSON.stringify(label)}))
+    if (!row) throw new Error('书页上没有「' + ${JSON.stringify(label)} + '」这一行')
+    row.click()
+    return true
+  })()`)
+await flipReview('连续性记忆')
+await sleep(800)
+const flipped = await evalJs(`(async () => {
+  const store = await import('/src/lib/store.ts')
+  const project = await store.getProject(${JSON.stringify(bookId)})
+  return String(project.review.memory)
+})()`)
+console.log('  拨了「连续性记忆」之后 memory =', flipped)
+if (flipped !== 'true') problems.push('细分审核开关拨了没落库')
+await flipReview('连续性记忆')
+await sleep(700)
+
+/** 书页上说「一路跑下去」的那个按钮（停过一次之后就变成「再跑一次」） */
+const clickBookRun = () =>
+  evalJs(`(() => {
+    const node = [...document.querySelectorAll('.bottom-bar .btn')]
+      .find((n) => /一路跑|再跑一次/.test(n.textContent || ''))
+    if (!node) throw new Error('书页底部没有「一路跑下去」这个按钮')
+    node.click()
+    return true
+  })()`)
+
+const autoState = () =>
+  evalJs(`(async () => {
+    const autoRun = await import('/src/lib/autoRun.ts')
+    return JSON.stringify(autoRun.getAutoRun())
+  })()`).then((t) => JSON.parse(t))
+
+/**
+ * 等一路跑进入某个状态。
+ * ⚠️ 不要用「睡固定毫秒」估——假网关快慢一变，断言就会在错误的时刻取样，
+ * 报出来的却是「功能坏了」（这一节第一版就是这么假失败过）。
+ */
+async function waitForAuto(pred, label, timeout = 120000) {
+  const deadline = Date.now() + timeout
+  for (;;) {
+    const state = await autoState()
+    if (pred(state)) return state
+    if (Date.now() > deadline) {
+      throw new Error(`等不到一路跑「${label}」（现在 ${JSON.stringify(state)}）`)
+    }
+    await sleep(400)
+  }
+}
+
+/**
+ * 等一路跑给出一个**新的**收尾说明。
+ *
+ * ⚠️ 两个坑都踩过：
+ * 1. 不能只等「不 active」——`startRun()` 里先 `clearAutoRun()` 再算下一步，
+ *    中间那一下状态是空的，会当场命中。
+ * 2. 也没法等「先 active 再停」——假网关很快时，它在你第一次取样之前
+ *    就已经跑完并停下了，中间那一瞬间根本抓不到。
+ * 所以：等「有一条跟刚才不一样的非空说明」，这才是真的收尾。
+ */
+async function waitForStop(label, timeout = 300000) {
+  const before = (await autoState()).note
+  const state = await waitForAuto(
+    (st) => !st.active && st.note !== before && st.note !== '',
+    label,
+    timeout
+  )
+  return state
+}
+
+const chapterStats = () =>
+  evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const chapters = await store.listChaptersInOrder(${JSON.stringify(bookId)})
+    const plans = await store.listPlans(${JSON.stringify(bookId)})
+    return JSON.stringify({
+      drafts: chapters.filter((c) => (c.draft || '').trim()).length,
+      contents: chapters.filter((c) => (c.content || '').trim()).length,
+      memories: plans.filter((p) => p.memory.trim()).length,
+      chapters: chapters.length,
+    })
+  })()`).then((t) => JSON.parse(t))
+
+const statsBefore = await chapterStats()
+console.log('  起跑前：', JSON.stringify(statsBefore))
+
+/* ★ 第一步：假网关慢一点，好让我们看真切它是怎么自己往前跑的 */
+const firstStage = planned.task ? planned.task.stage : 'memory'
+const firstNo = planned.task ? planned.task.chapterNo : 0
+
+/* 记忆卡故意写长一点：这一环的回复越短，跑得越快，就来不及看见中间那一瞬间 */
+const longCard = `## 本章发生了什么
+林砚拿到了那份名单，发现最后一行是自己的名字。
+
+## 人物状态
+- 林砚：在公司总部，手里有名单，开始怀疑老周。
+
+## 未回收伏笔
+${Array.from({ length: 40 }, (_, i) => `- 第 ${i + 1} 章埋的那条线索还没回收，等着后面收`).join('\n')}`
+
+const longChapter = (no) =>
+  `第 ${no} 章 一路跑\n\n${'他把车钥匙攥在手里，指节发白。'.repeat(140)}`
+
+await evalJs(`(() => {
+  window.__mock.mode = 'sse'
+  window.__mock.stallAfter = -1
+  window.__mock.continuationReply = ''
+  window.__mock.delay = 100
+  window.__mock.reply = ${JSON.stringify(longCard)}
+  return true
+})()`)
+console.log(`  假网关先按「${firstStage}」这一环来回答（放慢到 100ms/段，好看清过程）`)
+
+const beforeAuto = await callCount()
+await clickBookRun()
+await sleep(1200)
+
+const started = JSON.parse(
+  await evalJs(`JSON.stringify({
+    hash: location.hash,
+    banner: (document.querySelector('.auto-banner') || {}).textContent || '',
+    title: (document.querySelector('.auto-banner__title') || {}).textContent || '',
+    paused: !!document.querySelector('.auto-banner .mini'),
+  })`)
+)
+console.log('  起跑：', JSON.stringify(started))
+if (!started.banner) problems.push('点了「一路跑下去」之后没有出现一路跑横幅')
+if (!started.paused) problems.push('一路跑横幅上没有暂停按钮')
+if (firstStage && !String(started.hash).includes('/' + firstStage)) {
+  problems.push(`一路跑没跳到调度器算出来的那一环（期望 ${firstStage}，实际 ${started.hash}）`)
+}
+if (!started.title.includes('一路跑')) problems.push('一路跑横幅没说明这是第几步：' + started.title)
+await shot('37-auto-running')
+
+/* 它会自己跑完、自己收下、自己算下一步 */
+await waitForCalls(beforeAuto + 1, 60000)
+/* 等它收下第一步、走到下一环并停在审核点（或者整个停下） */
+const settledState = await waitForAuto(
+  (st) => st.steps >= 1 && (st.waiting || !st.active || st.note.includes('两遍都不行')),
+  '收下第一步并往前走'
+)
+await sleep(600)
+const stepped = JSON.parse(
+  await evalJs(`(async () => {
+    const autoRun = await import('/src/lib/autoRun.ts')
+    const mod = await import('/src/lib/scheduler.ts')
+    const store = await import('/src/lib/store.ts')
+    const plans = await store.listPlans(${JSON.stringify(bookId)})
+    const chapters = await store.listChaptersInOrder(${JSON.stringify(bookId)})
+    return JSON.stringify({
+      state: autoRun.getAutoRun(),
+      hash: location.hash,
+      head: (document.querySelector('.stage-head__name') || {}).textContent || '',
+      title: (document.querySelector('.auto-banner__title') || {}).textContent || '',
+      next: await mod.nextTask(${JSON.stringify(bookId)}),
+      memory2: plans.find((p) => p.chapterNo === 2) ? plans.find((p) => p.chapterNo === 2).memory.length : 0,
+      drafts: chapters.filter((c) => (c.draft || '').trim()).length,
+      contents: chapters.filter((c) => (c.content || '').trim()).length,
+    })
+  })()`)
+)
+console.log('  跑完第一步：', JSON.stringify({ state: settledState, head: stepped.head, memory2: stepped.memory2 }))
+if (settledState.steps < 1) problems.push('★ 一路跑没有自己收下并往前推进（steps 还是 0）')
+if (!stepped.memory2) problems.push('一路跑没有把第 2 章的记忆卡存下来')
+if (stepped.contents !== statsBefore.contents) {
+  problems.push(`★ 一路跑里没点过「归档」就不该自己多出正文（起跑前 ${statsBefore.contents} 章，现在 ${stepped.contents} 章）`)
+}
+await shot('38-auto-stepped')
+
+/* ★ 细开关拦人：下一环（润色）默认是「停下来让我审」，必须停在这儿等，不能自作主张收下 */
+console.log('  停下等审核：', JSON.stringify({ state: settledState, title: stepped.title, head: stepped.head }))
+if (!settledState.active) problems.push('一路跑不该整个停掉（应当只是停下来等审核）')
+if (!settledState.waiting) problems.push('★ 细开关设了要审，却没有停下来等')
+if (!stepped.title.includes('点头')) problems.push('停下等审核时横幅标题没说明白：' + stepped.title)
+if (!settledState.note.includes('收下')) problems.push('停下等审核时没告诉领导该怎么继续：' + settledState.note)
+await shot('39-auto-waiting-review')
+
+/* ★ 暂停：按了就得马上停 */
+await evalJs(`(() => {
+  const node = document.querySelector('.auto-banner .mini')
+  if (node) node.click()
+  return true
+})()`)
+await sleep(700)
+const autoPaused = await autoState()
+console.log('  暂停后：', JSON.stringify(autoPaused))
+if (autoPaused.active) problems.push('★ 按了暂停没有真的停下来')
+if (!autoPaused.note.includes('暂停')) problems.push('暂停之后没有说明白')
+
+/* ★ 安全阀：连着两遍不合格，必须停下报告，而不是把垃圾当成品收下 */
+console.log('\n  安全阀：让 AI 交两遍空稿')
+
+/* 先把「润色」那一环的细开关关掉——它开着的话会先停在审核点，根本轮不到安全阀 */
+await evalJs(`location.hash = '#/book/${bookId}'; true`)
+await waitFor('.pipeline')
+await flipReview('润色归档')
+await sleep(800)
+const polishReviewOff = await evalJs(`(async () => {
+  const store = await import('/src/lib/store.ts')
+  const project = await store.getProject(${JSON.stringify(bookId)})
+  return String(project.review.polish)
+})()`)
+console.log('  润色那一环还审不审 =', polishReviewOff)
+if (polishReviewOff !== 'false') problems.push('书页上关掉「润色归档」的细开关没生效')
+
+await evalJs(`(() => {
+  window.__mock.delay = 0
+  window.__mock.reply = '没用。'
+  return true
+})()`)
+const beforeValve = await callCount()
+await clickBookRun()
+const valvedState = await waitForStop('安全阀停下')
+await sleep(500)
+
+const valved = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const chapters = await store.listChaptersInOrder(${JSON.stringify(bookId)})
+    return JSON.stringify({
+      banner: (document.querySelector('.auto-banner') || {}).textContent || '',
+      contents: chapters.filter((c) => (c.content || '').trim()).length,
+    })
+  })()`)
+)
+const valveCalls = (await callCount()) - beforeValve
+console.log('  安全阀结果：', JSON.stringify({ state: valvedState, calls: valveCalls, contents: valved.contents }))
+console.log('  书页上写的：', JSON.stringify(valved.banner))
+if (valvedState.active) problems.push('★ 安全阀没有把一路跑停下来')
+if (!valvedState.note.includes('两遍都不行')) {
+  problems.push('★ 安全阀没讲清「自动重来一次还是不行」：' + valvedState.note)
+}
+/*
+  ⚠️ 请求数只断言「至少 2 次」（重来过）。不写死 2：
+  润色那一环自己还有一层字数兜底（拍板第 4 条），所以它一遍就是 2 次请求，
+  两层叠起来最多会看到 4 次。真要卡死次数得在下游拦，那是另一件事。
+*/
+if (valveCalls < 2) problems.push(`安全阀应当先自动重来一次，实际只发了 ${valveCalls} 次请求`)
+if (valved.contents !== statsBefore.contents) {
+  problems.push(`★ 安全阀停下时不该把空稿当成品收下（正文应当仍是 ${statsBefore.contents} 章，实际 ${valved.contents}）`)
+}
+if (!valved.banner.includes('停住了')) problems.push('书页上没有把停下原因写给领导看')
+await checkOverflow('书页-安全阀停下')
+await shot('40-auto-safety-valve')
+
+/* ★★ 一路跑到底：把细开关全关掉，让它自己从第 2 章一路写到第 6 章 */
+console.log('\n  ★ 一路跑到底（把审核点全关掉，看它能不能自己写完这一本）')
+await evalJs(`location.hash = '#/book/${bookId}'; true`)
+await waitFor('.pipeline')
+await evalJs(`(() => {
+  const node = document.querySelector('.switch')
+  if (!node) throw new Error('书页上没有「全自动」总开关')
+  node.click()
+  return true
+})()`)
+await sleep(900)
+const autoOn = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const project = await store.getProject(${JSON.stringify(bookId)})
+    return JSON.stringify({ auto: project.auto, review: project.review })
+  })()`)
+)
+console.log('  开了「全自动」之后：', JSON.stringify(autoOn))
+if (!autoOn.auto) problems.push('「全自动」总开关拨不动')
+if (autoOn.review.polish || autoOn.review.draft || autoOn.review.outline) {
+  problems.push('★ 开「全自动」应当把五个细开关一起关掉，实际 ' + JSON.stringify(autoOn.review))
+}
+
+/* 假网关这回认得每一环问的是什么，按环节给对应的东西 */
+await evalJs(`(() => {
+  window.__mock.mode = 'sse'
+  window.__mock.stallAfter = -1
+  window.__mock.delay = 0
+  window.__mock.reply = (body) => {
+    const all = ((body && body.messages) || []).map((m) => m.content).join('\\n')
+    if (all.includes('压缩成记忆卡')) return ${JSON.stringify(longCard)}
+    if (all.includes('润色成可以定稿的正文')) return ${JSON.stringify(longChapter(3))}
+    if (all.includes('请为下面这本书写一份全书大纲')) return ${JSON.stringify(OUTLINE_REPLY)}
+    if (all.includes('## 本卷规划')) return ${JSON.stringify(DETAIL_REPLY)}
+    return ${JSON.stringify(longChapter(3))}
+  }
+  return true
+})()`)
+
+await clickBookRun()
+
+/* 等它自己收工（一本 6 章，慢慢等）。边等边报进度——卡住了要能看出卡在哪一环 */
+const noteBeforeRun = (await autoState()).note
+let finalState = null
+let lastLog = 0
+const runDeadline = Date.now() + 420000
+for (;;) {
+  await sleep(2000)
+  const st = await autoState()
+  if (!st.active && st.note !== noteBeforeRun && st.note !== '') {
+    finalState = st
+    break
+  }
+  if (Date.now() - lastLog > 15000) {
+    lastLog = Date.now()
+    console.log('    …跑着：', JSON.stringify({ state: st, stats: await chapterStats() }))
+  }
+  if (Date.now() > runDeadline) {
+    finalState = st
+    problems.push('★ 一路跑到底卡住了（等了 7 分钟还没收工）：' + JSON.stringify(st))
+    break
+  }
+}
+await sleep(800)
+const done = await chapterStats()
+console.log('  收工：', JSON.stringify(finalState))
+console.log('  这一本：', JSON.stringify(done))
+console.log('  书页横幅：', await evalJs(`(document.querySelector('.auto-banner') || {}).textContent || ''`))
+if (finalState.active) {
+  problems.push('★ 一路跑到底没有自己收工（还在跑）')
+} else {
+  if (!finalState.note.includes('写完')) problems.push('一路跑到底收工时没说明白：' + finalState.note)
+  if (finalState.steps < 10) problems.push(`一路跑到底只推进了 ${finalState.steps} 步，太少了`)
+  /* 目标章数看任务书，别写死——这一节第一版就写死了 6，而任务书里其实是 12 */
+  const want = planned.total
+  if (done.chapters !== want) problems.push(`目标 ${want} 章，实际只有 ${done.chapters} 章`)
+  if (done.drafts !== want) problems.push(`★ 一路跑到底没有把 ${want} 章初稿都写出来（实际 ${done.drafts}）`)
+  if (done.contents !== want) problems.push(`★ 一路跑到底没有把 ${want} 章正文都归档（实际 ${done.contents}）`)
+  if (done.memories !== want) problems.push(`★ 一路跑到底没有把 ${want} 章记忆卡都记下（实际 ${done.memories}）`)
+}
+await checkOverflow('书页-跑完一本')
+await shot('41-auto-finished')
 
 /* ---------------------------------------------------------- 收尾 */
 

@@ -1,18 +1,33 @@
 /** 本卷规划 + 章节细纲环节（一次 3 章，本卷规划并在这批里一起出）。 */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { TopBar } from '../../components/ui'
 import { IconBack, IconPlay, IconSpark, IconStop } from '../../components/icons'
 import * as store from '../../lib/store'
 import * as jobs from '../../lib/jobs'
 import { abortJob, continueJob, runJob } from '../../lib/runner'
-import { describeAiError, type ChatMessage } from '../../lib/ai'
+import { describeAiError } from '../../lib/ai'
 import { isAiReady, modelForRole, useAiConfig } from '../../lib/aiConfig'
 import { buildDetailMessages, DETAIL_BATCH, parseDetailOutput } from '../../lib/prompts'
+import { judgeDetail } from '../../lib/scheduler'
 import { navigate } from '../../lib/router'
 import { countChars, errorMessage } from '../../lib/text'
 import { toast } from '../../lib/toast'
 import { planId, type AiJob } from '../../lib/types'
-import { AiNotice, AutoArea, RunningBar, StageHead, reachOf, useStageData, useThrottledPaint, type Phase } from './shared'
+import {
+  AiNotice,
+  AutoArea,
+  AutoBanner,
+  FeedbackRow,
+  RunningBar,
+  StageHead,
+  reachOf,
+  resumeLabel,
+  resumeMode,
+  useStageData,
+  useThrottledPaint,
+  type Phase,
+} from './shared'
+import { useAutoPilot } from './useAutoPilot'
 
 /* ------------------------------------------------- 本卷规划 + 章节细纲 */
 
@@ -42,21 +57,6 @@ export function DetailRunner({ bookId }: { bookId: string }) {
   const lastChapter = fromChapter + DETAIL_BATCH - 1
   const hasOutline = Boolean(project?.outline.trim())
 
-  const messages = useMemo<ChatMessage[]>(
-    () =>
-      project
-        ? buildDetailMessages({
-            project,
-            cards,
-            plans,
-            fromChapter,
-            count: DETAIL_BATCH,
-            volumeNo: (project.volumePlanFor || 0) + 1,
-          })
-        : [],
-    [project, cards, plans, fromChapter]
-  )
-
   /* 上次跑到一半的，接着来 */
   useEffect(() => {
     if (!ready) return
@@ -79,7 +79,7 @@ export function DetailRunner({ bookId }: { bookId: string }) {
     }
   }, [bookId, ready, fromChapter])
 
-  const run = async (mode: 'fresh' | 'continue' | 'restart') => {
+  const run = async (mode: 'fresh' | 'continue' | 'restart', fb = '') => {
     if (!project || busy) return
     if (!hasOutline) {
       toast('先去把全书大纲跑了，细纲才有依据')
@@ -93,6 +93,16 @@ export function DetailRunner({ bookId }: { bookId: string }) {
       toast('这一环还没指定模型，去设置里挑一个')
       return
     }
+    /* 现拼提示词：领导刚写完「退回重写」的意见，走 state 会慢一拍 */
+    const built = buildDetailMessages({
+      project,
+      cards,
+      plans,
+      fromChapter,
+      count: DETAIL_BATCH,
+      volumeNo: (project.volumePlanFor || 0) + 1,
+      feedback: fb,
+    })
     setBusy(true)
     setError('')
     setPhase('running')
@@ -101,7 +111,7 @@ export function DetailRunner({ bookId }: { bookId: string }) {
     setChapterDrafts([])
     setMissing([])
     try {
-      const userText = messages.find((message) => message.role === 'user')?.content ?? ''
+      const userText = built.find((message) => message.role === 'user')?.content ?? ''
       let target = job
       if (mode === 'fresh' || !target) {
         const old = await jobs.findJob(bookId, 'chapter-outline', fromChapter)
@@ -115,8 +125,8 @@ export function DetailRunner({ bookId }: { bookId: string }) {
           model,
         })
       } else if (mode === 'restart') {
-        await jobs.patchJob(target.id, { output: '', error: '' })
-        target = { ...target, output: '', error: '' }
+        await jobs.patchJob(target.id, { output: '', error: '', prompt: userText })
+        target = { ...target, output: '', error: '', prompt: userText }
       }
       setJob(target)
 
@@ -126,8 +136,8 @@ export function DetailRunner({ bookId }: { bookId: string }) {
       }
       const finished =
         mode === 'continue' && target.output
-          ? await continueJob(target, ai, messages, onUpdate)
-          : await runJob({ job: target, config: ai, messages, onUpdate })
+          ? await continueJob(target, ai, built, onUpdate)
+          : await runJob({ job: target, config: ai, messages: built, onUpdate })
 
       setLive(finished.output)
       const parsed = parseDetailOutput(finished.output, fromChapter, DETAIL_BATCH)
@@ -203,6 +213,22 @@ export function DetailRunner({ bookId }: { bookId: string }) {
     }
   }
 
+  /* 全自动：轮到这一批就自己跑，跑完让安全阀看一眼 */
+  useAutoPilot({
+    bookId,
+    stage: 'chapter-outline',
+    chapterNo: fromChapter,
+    ready,
+    busy,
+    phase,
+    output: phase === 'review' ? live : '',
+    done: false,
+    needsReview: Boolean(project?.review['chapter-outline']),
+    judge: (text) => judgeDetail(text, fromChapter, DETAIL_BATCH),
+    start: (mode) => void run(mode),
+    accept: () => accept(),
+  })
+
   if (!ready) {
     return (
       <div className="app">
@@ -234,6 +260,7 @@ export function DetailRunner({ bookId }: { bookId: string }) {
       />
 
       <div className="page">
+        <AutoBanner stage="chapter-outline" chapterNo={fromChapter} />
         <StageHead stage="chapter-outline" model={model} />
 
         {!isAiReady(ai) ? <AiNotice /> : null}
@@ -362,9 +389,13 @@ export function DetailRunner({ bookId }: { bookId: string }) {
           </>
         ) : null}
 
+        {phase === 'review' ? (
+          <FeedbackRow disabled={busy} onSend={(fb) => void run('restart', fb)} />
+        ) : null}
+
         <div className="hint-box">
           {phase === 'review'
-            ? '每一块都能直接改。改完点「收下」，这几章的细纲才会正式存下来，主笔创作就有依据了。'
+            ? '每一块都能直接改。改完点「收下」，这几章的细纲才会正式存下来，主笔创作就有依据了。不满意就在下面写一句哪里要改，让它照着重写。'
             : phase === 'running'
               ? '正在写。一次写 3 章，比一章一章写更连贯（前后钩子能接上）。'
               : `下一批是第 ${fromChapter}–${lastChapter} 章。开新卷时，这一卷的规划会跟着一起出来，不用单独跑。`}
@@ -382,9 +413,9 @@ export function DetailRunner({ bookId }: { bookId: string }) {
               type="button"
               className="btn btn--ghost"
               disabled={busy}
-              onClick={() => void run(job && job.output ? 'continue' : 'restart')}
+              onClick={() => void run(resumeMode(job))}
             >
-              {job && job.output ? '接着写' : '重跑'}
+              {resumeLabel(job)}
             </button>
             <button
               type="button"

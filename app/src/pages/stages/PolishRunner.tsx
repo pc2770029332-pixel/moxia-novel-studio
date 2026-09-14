@@ -12,7 +12,7 @@ import { IconBack, IconPlay, IconSpark, IconStop } from '../../components/icons'
 import * as store from '../../lib/store'
 import * as jobs from '../../lib/jobs'
 import { abortJob, continueJob, restartJob, runJob } from '../../lib/runner'
-import { describeAiError, type ChatMessage } from '../../lib/ai'
+import { describeAiError } from '../../lib/ai'
 import { isAiReady, modelForRole, useAiConfig } from '../../lib/aiConfig'
 import {
   buildPolishMessages,
@@ -20,6 +20,7 @@ import {
   shortOfTarget,
   targetWordsOf,
 } from '../../lib/prompts'
+import { judgePolish } from '../../lib/scheduler'
 import { navigate } from '../../lib/router'
 import { countChars, errorMessage } from '../../lib/text'
 import { toast } from '../../lib/toast'
@@ -27,13 +28,18 @@ import type { AiJob, Chapter } from '../../lib/types'
 import {
   AiNotice,
   AutoArea,
+  AutoBanner,
+  FeedbackRow,
   RunningBar,
   StageHead,
   reachOf,
+  resumeLabel,
+  resumeMode,
   useStageData,
   useThrottledPaint,
   type Phase,
 } from './shared'
+import { useAutoPilot } from './useAutoPilot'
 
 interface PolishTarget {
   chapterNo: number
@@ -105,14 +111,6 @@ export function PolishRunner({ bookId }: { bookId: string }) {
   const savedContent = current?.content ?? ''
   const savedTitle = current?.title ?? ''
 
-  const messages = useMemo<ChatMessage[]>(
-    () =>
-      project && currentDraft
-        ? buildPolishMessages({ project, cards, plans, chapterNo, draft: currentDraft })
-        : [],
-    [project, cards, plans, chapterNo, currentDraft]
-  )
-
   /* 不在跑也不在审的时候，框里显示的是已经归档的正文 */
   useEffect(() => {
     if (phase !== 'idle') return
@@ -141,7 +139,7 @@ export function PolishRunner({ bookId }: { bookId: string }) {
     }
   }, [bookId, ready, chapterNo])
 
-  const run = async (mode: 'fresh' | 'continue' | 'restart') => {
+  const run = async (mode: 'fresh' | 'continue' | 'restart', fb = '') => {
     if (!project || !current || busy) return
     if (!currentDraft.trim()) {
       toast('这一章还没有初稿，先去「主笔创作」写一稿')
@@ -155,13 +153,22 @@ export function PolishRunner({ bookId }: { bookId: string }) {
       toast('这一环还没指定模型，去设置里挑一个')
       return
     }
+    /* 现拼提示词：领导刚写完「退回重写」的意见，走 state 会慢一拍 */
+    const built = buildPolishMessages({
+      project,
+      cards,
+      plans,
+      chapterNo,
+      draft: currentDraft,
+      feedback: fb,
+    })
     setBusy(true)
     setError('')
     setPhase('running')
     setLive('')
     setAutoRetried(false)
     try {
-      const userText = messages.find((message) => message.role === 'user')?.content ?? ''
+      const userText = built.find((message) => message.role === 'user')?.content ?? ''
       let target = job
       if (mode === 'fresh' || !target) {
         const old = await jobs.findJob(bookId, 'polish', chapterNo)
@@ -175,8 +182,8 @@ export function PolishRunner({ bookId }: { bookId: string }) {
           model,
         })
       } else if (mode === 'restart') {
-        await jobs.patchJob(target.id, { output: '', error: '' })
-        target = { ...target, output: '', error: '' }
+        await jobs.patchJob(target.id, { output: '', error: '', prompt: userText })
+        target = { ...target, output: '', error: '', prompt: userText }
       }
       setJob(target)
 
@@ -187,8 +194,8 @@ export function PolishRunner({ bookId }: { bookId: string }) {
 
       let finished =
         mode === 'continue' && target.output
-          ? await continueJob(target, ai, messages, onUpdate)
-          : await runJob({ job: target, config: ai, messages, onUpdate })
+          ? await continueJob(target, ai, built, onUpdate)
+          : await runJob({ job: target, config: ai, messages: built, onUpdate })
 
       /* ★ 字数兜底：自动重写一次，仍不够就标红交给领导（拍板第 4 条） */
       if (
@@ -198,7 +205,7 @@ export function PolishRunner({ bookId }: { bookId: string }) {
         setAutoRetried(true)
         setLive('')
         toast('这一遍字数不够，自动重写一次')
-        finished = await restartJob(finished, ai, messages, onUpdate)
+        finished = await restartJob(finished, ai, built, onUpdate)
       }
 
       setLive(finished.output)
@@ -269,6 +276,22 @@ export function PolishRunner({ bookId }: { bookId: string }) {
     setChapterNo(no)
   }
 
+  /* 全自动：轮到这一章就自己跑，跑完让安全阀看一眼 */
+  useAutoPilot({
+    bookId,
+    stage: 'polish',
+    chapterNo,
+    ready,
+    busy,
+    phase,
+    output: phase === 'review' ? live : '',
+    done: Boolean(savedContent.trim()),
+    needsReview: Boolean(project?.review['polish']),
+    judge: (text) => judgePolish(text, targetWords),
+    start: (mode) => void run(mode),
+    accept: () => accept(),
+  })
+
   if (!ready) {
     return (
       <div className="app">
@@ -304,6 +327,7 @@ export function PolishRunner({ bookId }: { bookId: string }) {
       />
 
       <div className="page">
+        <AutoBanner stage="polish" chapterNo={chapterNo} />
         <StageHead stage="polish" model={model} />
 
         {!isAiReady(ai) ? <AiNotice /> : null}
@@ -443,9 +467,13 @@ export function PolishRunner({ bookId }: { bookId: string }) {
           </>
         ) : null}
 
+        {phase === 'review' ? (
+          <FeedbackRow disabled={busy} onSend={(fb) => void run('restart', fb)} />
+        ) : null}
+
         <div className="hint-box">
           {phase === 'review'
-            ? '这是润色后的定稿，可以直接改。点「归档为正文」才会写进正文——在此之前正文一个字都没动。'
+            ? '这是润色后的定稿，可以直接改。点「归档为正文」才会写进正文——在此之前正文一个字都没动。不满意就在下面写一句，让它照着重写。'
             : phase === 'running'
               ? '正在润色。字数不够的话我会自动重写一次，还是不够就停下来告诉你。'
               : savedContent.trim()
@@ -469,9 +497,9 @@ export function PolishRunner({ bookId }: { bookId: string }) {
               type="button"
               className="btn btn--ghost"
               disabled={busy}
-              onClick={() => void run(job && job.output ? 'continue' : 'restart')}
+              onClick={() => void run(resumeMode(job))}
             >
-              {job && job.output ? '接着写' : '重跑'}
+              {resumeLabel(job)}
             </button>
             <button
               type="button"

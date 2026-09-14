@@ -6,6 +6,8 @@ import { navigate } from '../lib/router'
 import { toast } from '../lib/toast'
 import { describeError, exportBook, type ExportMode } from '../lib/exportBook'
 import { isAiReady, modelForRole, useAiConfig } from '../lib/aiConfig'
+import { clearAutoRun, pauseAutoRun, startAutoRun, useAutoRun } from '../lib/autoRun'
+import { nextTask, stageName } from '../lib/scheduler'
 import {
   STAGES,
   type Book,
@@ -20,6 +22,12 @@ type Tone = 'todo' | 'doing' | 'done'
 
 /** 已经接上的环节：点进去直接进执行页，其余的先弹说明 */
 const RUNNABLE_STAGES: StageKey[] = ['outline', 'chapter-outline', 'draft', 'polish', 'memory']
+
+/**
+ * 可以单独设「跑完要不要停下来让我审」的环节。
+ * 「本卷规划」不单列——它并进细纲那一批一起出（拍板第 1 条）。
+ */
+const REVIEW_STAGES: StageKey[] = ['outline', 'chapter-outline', 'draft', 'polish', 'memory']
 
 interface StageView {
   info: StageInfo
@@ -38,6 +46,7 @@ export function BookHome({ bookId }: { bookId: string }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const auto = useAutoRun()
 
   const load = useCallback(async () => {
     const [b, p, c, pl] = await Promise.all([
@@ -105,11 +114,66 @@ export function BookHome({ bookId }: { bookId: string }) {
     }
   })
 
+  /**
+   * 「全自动」总开关。
+   *
+   * 它其实是下面那一排细开关的**总闸**：打开就把五个环节全部设成「不打断」，
+   * 关掉就恢复成推荐的默认（大纲 / 细纲 / 主笔 / 润色停下来审，记忆不停）。
+   * 这样两个开关各管各的、不会打架：细开关管「哪一环停」，总闸一键全开或全关。
+   */
   const toggleAuto = async () => {
     if (!project) return
-    const next = await store.saveProject({ ...project, auto: !project.auto })
+    const on = !project.auto
+    const next = await store.saveProject({
+      ...project,
+      auto: on,
+      review: on
+        ? { ...project.review, outline: false, 'chapter-outline': false, draft: false, polish: false, memory: false }
+        : { ...project.review, outline: true, 'chapter-outline': true, draft: true, polish: true, memory: false },
+    })
     setProject(next)
-    toast(next.auto ? '已开全自动：一路跑到底，不打断' : '已关全自动：每步停下来等你')
+    toast(on ? '已开全自动：五个环节都不打断，一路跑到底' : '已关全自动：恢复成跑完停下来等你点头')
+  }
+
+  /** 单独一个环节要不要停下来审 */
+  const toggleReview = async (key: StageKey) => {
+    if (!project) return
+    const next = await store.saveProject({
+      ...project,
+      review: { ...project.review, [key]: !project.review[key] },
+    })
+    setProject(next)
+    toast(
+      next.review[key]
+        ? `「${stageName(key)}」跑完会停下来等你点头`
+        : `「${stageName(key)}」跑完自动收下，不打断你`
+    )
+  }
+
+  /**
+   * 一路跑下去。
+   *
+   * 把「下一步该干什么」交给调度器算，然后把接力棒递给那一环的页面——
+   * 它自己会开跑、自己判断过不过关、自己收下，然后回来接着算下一步。
+   */
+  const startRun = async () => {
+    if (!project) {
+      toast('先去把创作任务书填了')
+      return
+    }
+    if (!isAiReady(ai)) {
+      toast('先去设置里配好网关和密钥')
+      return
+    }
+    await clearAutoRun()
+    const next = await nextTask(bookId)
+    if (!next) {
+      toast('按目标章数已经全部做完了，没什么可跑的')
+      return
+    }
+    await startAutoRun(bookId, next.stage, next.chapterNo)
+    toast(`一路跑：先去「${stageName(next.stage)}」做${next.label}`)
+    navigate({ name: 'stage', bookId, stage: next.stage })
   }
 
   const runExport = async (mode: ExportMode) => {
@@ -253,6 +317,38 @@ export function BookHome({ bookId }: { bookId: string }) {
           </button>
         </div>
 
+        {auto.bookId === bookId && auto.active ? (
+          <div className="auto-banner">
+            <span className="pulse" />
+            <span className="auto-banner__title">一路跑：第 {auto.steps + 1} 步</span>
+            <span className="auto-banner__note">
+              正在跑「{auto.stage ? stageName(auto.stage) : ''}」
+              {auto.chapterNo > 0 ? ` 第 ${auto.chapterNo} 章` : ''}
+            </span>
+            <button type="button" className="mini" onClick={() => void pauseAutoRun()}>
+              暂停
+            </button>
+          </div>
+        ) : null}
+
+        {auto.bookId === bookId && auto.note ? (
+          <div className="auto-banner auto-banner--halt">
+            <span className="auto-banner__title">
+              {auto.waiting ? '到你点头了' : '一路跑停住了'}
+            </span>
+            <span className="auto-banner__note">{auto.note}</span>
+            {auto.active ? (
+              <button type="button" className="mini" onClick={() => void pauseAutoRun()}>
+                暂停
+              </button>
+            ) : (
+              <button type="button" className="mini" onClick={() => void clearAutoRun()}>
+                知道了
+              </button>
+            )}
+          </div>
+        ) : null}
+
         <div className="pipeline">
           {stages.map((stage) => (
             <button
@@ -275,6 +371,30 @@ export function BookHome({ bookId }: { bookId: string }) {
           {project?.auto
             ? '全自动：跑起来之后一路到底，不打断你。出问题会自动停下报告。'
             : '逐步审核：每个环节跑完会停下来，你点头了才继续。'}
+        </div>
+
+        <div className="section-title">哪些环节停下来让我审</div>
+        <div className="list">
+          {REVIEW_STAGES.map((key) => (
+            <button key={key} type="button" className="list__item" onClick={() => void toggleReview(key)}>
+              <div className="list__main">
+                <div className="list__title">{stageName(key)}</div>
+                <div className="list__sub">
+                  {project?.review[key]
+                    ? '跑完停下来，你点头了才继续'
+                    : '跑完自动收下，不打断你'}
+                </div>
+              </div>
+              <span className={'rev-switch' + (project?.review[key] ? ' rev-switch--on' : '')}>
+                <span className="switch__knob" />
+              </span>
+            </button>
+          ))}
+        </div>
+        <div className="hint-box">
+          上面这一排只管「一路跑」的时候停不停。跑的时候我还会盯着质量：
+          返回是空的、格式不对、字数差太多，会自动重来一次；再不行就停下来告诉你为什么，
+          绝不会把明显不合格的东西当成品收下。
         </div>
 
         <div className="section-title">快捷入口</div>
@@ -310,13 +430,22 @@ export function BookHome({ bookId }: { bookId: string }) {
         <button
           type="button"
           className="btn btn--primary"
-          style={{ width: '100%' }}
+          style={{ flex: '1 1 0' }}
           disabled={!nextChapter}
           onClick={() =>
             nextChapter && navigate({ name: 'write', bookId, chapterId: nextChapter.id })
           }
         >
           {nextChapter ? `继续写第 ${nextNo} 章` : '还没有章节'}
+        </button>
+        <button
+          type="button"
+          className="btn btn--ghost"
+          style={{ flex: '1 1 0' }}
+          disabled={auto.active}
+          onClick={() => void startRun()}
+        >
+          {auto.bookId === bookId && auto.note && !auto.active ? '再跑一次' : '一路跑下去'}
         </button>
       </div>
 

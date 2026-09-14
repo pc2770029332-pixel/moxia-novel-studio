@@ -14,13 +14,14 @@ import { IconBack, IconPlay, IconSpark, IconStop } from '../../components/icons'
 import * as store from '../../lib/store'
 import * as jobs from '../../lib/jobs'
 import { abortJob, continueJob, runJob } from '../../lib/runner'
-import { describeAiError, type ChatMessage } from '../../lib/ai'
+import { describeAiError } from '../../lib/ai'
 import { isAiReady, modelForRole, useAiConfig } from '../../lib/aiConfig'
 import {
   buildMemoryMessages,
   memoryMissingSections,
   parseMemoryOutput,
 } from '../../lib/prompts'
+import { judgeMemory } from '../../lib/scheduler'
 import { navigate } from '../../lib/router'
 import { countChars, errorMessage } from '../../lib/text'
 import { toast } from '../../lib/toast'
@@ -28,13 +29,18 @@ import type { AiJob, Chapter } from '../../lib/types'
 import {
   AiNotice,
   AutoArea,
+  AutoBanner,
+  FeedbackRow,
   RunningBar,
   StageHead,
   reachOf,
+  resumeLabel,
+  resumeMode,
   useStageData,
   useThrottledPaint,
   type Phase,
 } from './shared'
+import { useAutoPilot } from './useAutoPilot'
 
 interface MemoryTarget {
   chapterNo: number
@@ -45,7 +51,7 @@ interface MemoryTarget {
 
 export function MemoryRunner({ bookId }: { bookId: string }) {
   const ai = useAiConfig()
-  const { book, plans, ready, reload } = useStageData(bookId)
+  const { book, project, plans, ready, reload } = useStageData(bookId)
   const paint = useThrottledPaint()
 
   const [chapters, setChapters] = useState<Chapter[]>([])
@@ -99,12 +105,6 @@ export function MemoryRunner({ bookId }: { bookId: string }) {
   const currentContent = current?.content ?? ''
   const savedMemory = current?.memory ?? ''
 
-  const messages = useMemo<ChatMessage[]>(
-    () =>
-      currentContent ? buildMemoryMessages({ plans, chapterNo, content: currentContent }) : [],
-    [plans, chapterNo, currentContent]
-  )
-
   /* 不在跑也不在审的时候，框里显示的是已经收下的那张卡 */
   useEffect(() => {
     if (phase !== 'idle') return
@@ -130,7 +130,7 @@ export function MemoryRunner({ bookId }: { bookId: string }) {
     }
   }, [bookId, ready, chapterNo])
 
-  const run = async (mode: 'fresh' | 'continue' | 'restart') => {
+  const run = async (mode: 'fresh' | 'continue' | 'restart', fb = '') => {
     if (!current || busy) return
     if (!currentContent.trim()) {
       toast('这一章还没有正文，先去「润色归档」把它归档')
@@ -144,12 +144,14 @@ export function MemoryRunner({ bookId }: { bookId: string }) {
       toast('这一环还没指定模型，去设置里挑一个')
       return
     }
+    /* 现拼提示词：领导刚写完「退回重写」的意见，走 state 会慢一拍 */
+    const built = buildMemoryMessages({ plans, chapterNo, content: currentContent, feedback: fb })
     setBusy(true)
     setError('')
     setPhase('running')
     setLive('')
     try {
-      const userText = messages.find((message) => message.role === 'user')?.content ?? ''
+      const userText = built.find((message) => message.role === 'user')?.content ?? ''
       let target = job
       if (mode === 'fresh' || !target) {
         const old = await jobs.findJob(bookId, 'memory', chapterNo)
@@ -163,8 +165,8 @@ export function MemoryRunner({ bookId }: { bookId: string }) {
           model,
         })
       } else if (mode === 'restart') {
-        await jobs.patchJob(target.id, { output: '', error: '' })
-        target = { ...target, output: '', error: '' }
+        await jobs.patchJob(target.id, { output: '', error: '', prompt: userText })
+        target = { ...target, output: '', error: '', prompt: userText }
       }
       setJob(target)
 
@@ -174,8 +176,8 @@ export function MemoryRunner({ bookId }: { bookId: string }) {
       }
       const finished =
         mode === 'continue' && target.output
-          ? await continueJob(target, ai, messages, onUpdate)
-          : await runJob({ job: target, config: ai, messages, onUpdate })
+          ? await continueJob(target, ai, built, onUpdate)
+          : await runJob({ job: target, config: ai, messages: built, onUpdate })
 
       setLive(finished.output)
       setCard(parseMemoryOutput(finished.output))
@@ -234,6 +236,22 @@ export function MemoryRunner({ bookId }: { bookId: string }) {
     setChapterNo(no)
   }
 
+  /* 全自动：轮到这一章就自己跑，跑完让安全阀看一眼 */
+  useAutoPilot({
+    bookId,
+    stage: 'memory',
+    chapterNo,
+    ready,
+    busy,
+    phase,
+    output: phase === 'review' ? live : '',
+    done: Boolean(savedMemory.trim()),
+    needsReview: Boolean(project?.review['memory']),
+    judge: (text) => judgeMemory(text),
+    start: (mode) => void run(mode),
+    accept: () => accept(),
+  })
+
   if (!ready) {
     return (
       <div className="app">
@@ -268,6 +286,7 @@ export function MemoryRunner({ bookId }: { bookId: string }) {
       />
 
       <div className="page">
+        <AutoBanner stage="memory" chapterNo={chapterNo} />
         <StageHead stage="memory" model={model} />
 
         {!isAiReady(ai) ? <AiNotice /> : null}
@@ -396,9 +415,13 @@ export function MemoryRunner({ bookId }: { bookId: string }) {
           </>
         ) : null}
 
+        {phase === 'review' ? (
+          <FeedbackRow disabled={busy} onSend={(fb) => void run('restart', fb)} />
+        ) : null}
+
         <div className="hint-box">
           {phase === 'review'
-            ? '记忆卡在框里，可以直接改。点「收下这张卡」才会存下来。'
+            ? '记忆卡在框里，可以直接改。点「收下这张卡」才会存下来。记漏了就在下面写一句，让它照着重写。'
             : phase === 'running'
               ? '正在压卡片。这一环最便宜，跑一次很快。'
               : savedMemory.trim()
@@ -422,9 +445,9 @@ export function MemoryRunner({ bookId }: { bookId: string }) {
               type="button"
               className="btn btn--ghost"
               disabled={busy}
-              onClick={() => void run(job && job.output ? 'continue' : 'restart')}
+              onClick={() => void run(resumeMode(job))}
             >
-              {job && job.output ? '接着写' : '重跑'}
+              {resumeLabel(job)}
             </button>
             <button
               type="button"
