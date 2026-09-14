@@ -9,8 +9,9 @@
  */
 
 import { AiError, chatStream, describeAiError, type ChatMessage } from './ai'
+import { endpointForRole } from './aiConfig'
 import * as jobs from './jobs'
-import type { AiConfig, AiJob } from './types'
+import { ROLE_OF_JOB_KIND, type AiConfig, type AiJob } from './types'
 
 export interface RunOptions {
   job: AiJob
@@ -48,6 +49,18 @@ export async function runJob(options: RunOptions): Promise<AiJob> {
   const { job, config, messages, onUpdate } = options
   if (controllers.has(job.id)) return job
 
+  /**
+   * ★ 这一环可以有自己的网关和密钥（设置页里按环节单独配）。
+   *
+   * 在这里换一次就够了：`continueJob` / `restartJob` 最后都走到 `runJob`，
+   * 所以五个环节一起生效，不用每个环节的页面各改一遍。
+   *
+   * ⚠️ 认不出环节（手机里可能存着旧版本的作业）时**原样用默认配置**，
+   * 宁可走默认，也不能因为查表失败把请求打到一个空的网关上去。
+   */
+  const role = ROLE_OF_JOB_KIND[job.kind]
+  const endpoint = role ? endpointForRole(config, role) : config
+
   const controller = new AbortController()
   controllers.set(job.id, controller)
 
@@ -68,7 +81,7 @@ export async function runJob(options: RunOptions): Promise<AiJob> {
       const base = job.output
       try {
         const text = await chatStream({
-          config,
+          config: endpoint,
           model: job.model,
           messages,
           signal: controller.signal,

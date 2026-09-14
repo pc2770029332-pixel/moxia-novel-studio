@@ -10,6 +10,7 @@
  *   5. 模型列表能不能拉取、去重、排序
  *   6. 报错能不能翻译成人话
  *   7. 界面上真的点一次「测试连接」走不走得通
+ *   8. 各环节单独配的网关 / 密钥有没有真的生效，没配的有没有回落默认
  *
  * 全程不碰真实网关，不花额度。
  */
@@ -218,6 +219,8 @@ const probe = `
     apiKey: 'sk-test',
     defaultModel: 'mock-model',
     roleModels: { outline:'', planner:'', detailer:'', writer:'', polisher:'', memory:'' },
+    roleBaseUrls: { outline:'', planner:'', detailer:'', writer:'', polisher:'', memory:'' },
+    roleApiKeys: { outline:'', planner:'', detailer:'', writer:'', polisher:'', memory:'' },
     temperature: 0.8,
     maxTokens: 1000,
     timeout: 20,
@@ -366,6 +369,194 @@ if (!testOutcome) problems.push('界面上点「测试连接」没有成功')
 
 await shot('settings-ai-tested')
 
+/* -------------------------------------- 四、按环节单独配网关 / 密钥（界面） */
+
+console.log('\n【4】设置页「各环节单独设置」')
+
+/* 上一节已经把默认那套填好了（https://mock.local/v1 / sk-test-key / mock-model）。
+   现在点开「主笔」那一行，先只填网关，看它有没有提醒「只填了一半」。 */
+
+await evalJs(`(() => {
+  const toggle = document.querySelector('.more-toggle[data-role="writer"]')
+  if (!toggle) return false
+  toggle.click()
+  return true
+})()`)
+await sleep(300)
+
+const panel = await evalJs(`(() => {
+  const q = (field) => document.querySelector('.input[data-role="writer"][data-field="' + field + '"]')
+  const toggle = document.querySelector('.more-toggle[data-role="writer"]')
+  return {
+    hasToggle: !!toggle,
+    expanded: !!toggle && toggle.getAttribute('aria-expanded') === 'true',
+    hasModel: !!q('model'),
+    hasBaseUrl: !!q('baseUrl'),
+    hasApiKey: !!q('apiKey'),
+    hasTest: !!document.querySelector('[data-role="writer"][data-field="test"]'),
+    modelPlaceholder: (q('model') || {}).placeholder || '',
+    baseUrlPlaceholder: (q('baseUrl') || {}).placeholder || '',
+    apiKeyPlaceholder: (q('apiKey') || {}).placeholder || '',
+    hasCollapsedOthers: document.querySelectorAll('.more-toggle').length,
+  }
+})()`)
+console.log('  六个环节都有折叠行：', panel.hasCollapsedOthers, '/ 6')
+console.log('  主笔那一行摊开了：', panel.expanded)
+console.log('  三个框 + 测这一环：', panel.hasModel, panel.hasBaseUrl, panel.hasApiKey, panel.hasTest)
+console.log(
+  '  留空提示：',
+  JSON.stringify(panel.modelPlaceholder),
+  JSON.stringify(panel.baseUrlPlaceholder),
+  JSON.stringify(panel.apiKeyPlaceholder)
+)
+if (!panel.hasToggle) problems.push('设置页找不到「主笔」那一行的折叠开关')
+if (panel.hasCollapsedOthers !== 6) problems.push('「各环节单独设置」不是六个环节')
+if (!panel.expanded) problems.push('点「主笔」之后单独设置面板没摊开')
+if (!panel.hasModel || !panel.hasBaseUrl || !panel.hasApiKey)
+  problems.push('单独设置里缺 模型 / 网关 / 密钥 输入框')
+if (!panel.hasTest) problems.push('单独设置里没有「测这一环」按钮')
+if (!panel.modelPlaceholder.includes('留空')) problems.push('单独设置的模型框没写「留空 = 用默认」')
+if (!panel.baseUrlPlaceholder.includes('留空')) problems.push('单独设置的网关框没写「留空 = 用默认」')
+if (!panel.apiKeyPlaceholder.includes('留空')) problems.push('单独设置的密钥框没写「留空 = 用默认」')
+
+await shot('settings-role-open')
+
+/* 只填网关、不填密钥 —— 必须有人话提醒 */
+await evalJs(`(() => {
+  const node = document.querySelector('.input[data-role="writer"][data-field="baseUrl"]')
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+  setter.call(node, 'https://writer.local/v1')
+  node.dispatchEvent(new Event('input', { bubbles: true }))
+  return true
+})()`)
+await sleep(300)
+
+const halfFilled = await evalJs(`(() => {
+  const soft = [...document.querySelectorAll('.ai-error--soft')].map((n) => n.textContent.trim())
+  const toggle = document.querySelector('.more-toggle[data-role="writer"]')
+  return {
+    warn: soft.find((t) => t.includes('只填了网关')) || '',
+    hint: toggle ? toggle.querySelector('.more-toggle__hint').textContent.trim() : '',
+  }
+})()`)
+console.log('  填一半的提醒：', halfFilled.warn || '(没有)')
+console.log('  折叠行上的标记：', halfFilled.hint)
+if (!halfFilled.warn) problems.push('★ 只填了网关没填密钥，设置页没提醒（领导会以为是程序坏了）')
+if (!halfFilled.hint.includes('已单独配')) problems.push('单独配了网关，折叠行上没标出「已单独配」')
+
+/* 把密钥补上 —— 提醒应该消失 */
+await evalJs(`(() => {
+  const node = document.querySelector('.input[data-role="writer"][data-field="apiKey"]')
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+  setter.call(node, 'sk-writer')
+  node.dispatchEvent(new Event('input', { bubbles: true }))
+  return true
+})()`)
+await sleep(300)
+
+const afterFill = await evalJs(
+  `[...document.querySelectorAll('.ai-error--soft')].filter((n) => n.textContent.includes('只填了')).length`
+)
+console.log('  补齐之后的提醒条数：', afterFill)
+if (afterFill > 0) problems.push('网关和密钥都填了，还在提醒「只填了一半」')
+
+await shot('settings-role-filled')
+
+/* ---------------------------------- 五、跑作业时真的按环节换网关 / 密钥（逻辑） */
+
+console.log('\n【5】跑作业时真的换成了那一环的网关和密钥')
+
+/* 六个环节全试一遍，重点盯 volume-plan→规划师、chapter-outline→细纲师
+   这两个「环节名和角色名不一样」的换算——写错就会悄悄回落到默认，
+   领导会以为「我明明配了，怎么还是扣的默认那份额度」。 */
+const route = await evalJs(`(async () => {
+  const runner = await import('/src/lib/runner.ts')
+  const jobs = await import('/src/lib/jobs.ts')
+  const cfgMod = await import('/src/lib/aiConfig.ts')
+
+  /* 主笔那套是刚在界面上填的；再单独给规划师、细纲师各配一套 */
+  cfgMod.setRoleBaseUrl('planner', 'https://planner.local/v1')
+  cfgMod.setRoleApiKey('planner', 'sk-planner')
+  cfgMod.setRoleBaseUrl('detailer', 'https://detailer.local/v1')
+  cfgMod.setRoleApiKey('detailer', 'sk-detailer')
+
+  const config = cfgMod.currentAiConfig()
+
+  window.__seen = []
+  window.fetch = async (url, init) => {
+    const headers = (init && init.headers) || {}
+    window.__seen.push({
+      url: String(url),
+      auth: String(headers.Authorization || headers.authorization || ''),
+    })
+    const body = new ReadableStream({
+      start(controller) {
+        const enc = new TextEncoder()
+        controller.enqueue(enc.encode('data: ' + JSON.stringify({ choices: [{ delta: { content: '好' } }] }) + '\\n\\n'))
+        controller.enqueue(enc.encode('data: [DONE]\\n\\n'))
+        controller.close()
+      },
+    })
+    return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  }
+
+  const kinds = ['draft', 'volume-plan', 'chapter-outline', 'outline', 'polish', 'memory']
+  const calls = []
+  for (const kind of kinds) {
+    const job = await jobs.createJob({
+      bookId: 'verify-ai-roles', kind, chapterNo: 1, span: 1, prompt: '', model: 'mock-model',
+    })
+    const before = window.__seen.length
+    await runner.runJob({ job, config, messages: [{ role: 'user', content: '写' }] })
+    const seen = window.__seen[before] || {}
+    calls.push({ kind, url: seen.url || '(没发请求)', auth: seen.auth || '' })
+  }
+  return { calls, defaultUrl: config.baseUrl, defaultKey: config.apiKey }
+})()`)
+
+const wantUrl = {
+  draft: 'https://writer.local/v1',
+  'volume-plan': 'https://planner.local/v1',
+  'chapter-outline': 'https://detailer.local/v1',
+  outline: 'https://mock.local/v1',
+  polish: 'https://mock.local/v1',
+  memory: 'https://mock.local/v1',
+}
+const wantKey = {
+  draft: 'sk-writer',
+  'volume-plan': 'sk-planner',
+  'chapter-outline': 'sk-detailer',
+  outline: 'sk-test-key',
+  polish: 'sk-test-key',
+  memory: 'sk-test-key',
+}
+const kindLabel = {
+  draft: '主笔',
+  'volume-plan': '本卷规划',
+  'chapter-outline': '细纲',
+  outline: '大纲',
+  polish: '润色',
+  memory: '记忆',
+}
+
+for (const call of route.calls) {
+  const label = kindLabel[call.kind] || call.kind
+  console.log(`  ${label}：${call.url}  ${call.auth}`)
+  if (!call.url.startsWith(wantUrl[call.kind]))
+    problems.push(`★ ${label}这一环打错了网关（期望 ${wantUrl[call.kind]}，实际 ${call.url}）`)
+  if (!call.auth.includes(wantKey[call.kind]))
+    problems.push(`★ ${label}这一环带错了密钥（期望 ${wantKey[call.kind]}，实际 ${call.auth}）`)
+}
+
+/* 单独配的网关没生效时，上面那两条会报红；反过来也要确认
+   「没单独配的环节确实走了默认」，不然等于逼着领导每环都填一遍。 */
+const unconfigured = route.calls.filter((c) => ['outline', 'polish', 'memory'].includes(c.kind))
+const fallbackOk = unconfigured.every(
+  (c) => c.url.startsWith(route.defaultUrl) && c.auth.includes(route.defaultKey)
+)
+console.log('  没单独配的环节回落到默认：', fallbackOk)
+if (!fallbackOk) problems.push('★ 没单独配的环节没有回落到默认网关 / 密钥，连通性断了')
+
 /* ---------------------------------------------------------- 收尾 */
 
 const overflowAfter = await evalJs(
@@ -374,7 +565,7 @@ const overflowAfter = await evalJs(
 console.log('\n  横向溢出（操作后）：', overflowAfter, 'px')
 if (overflowAfter > 0) problems.push('操作后横向溢出 ' + overflowAfter + 'px')
 
-console.log('\n【4】运行时错误')
+console.log('\n【6】运行时错误')
 if (consoleErrors.length === 0) console.log('  无')
 else consoleErrors.forEach((item) => console.log('  ' + item))
 

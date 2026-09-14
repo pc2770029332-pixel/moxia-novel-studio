@@ -132,6 +132,15 @@ export interface AiConfig {
   defaultModel: string
   /** 各角色单独指定的模型名，空串表示跟随默认 */
   roleModels: Record<AiRole, string>
+  /**
+   * 各角色单独用的网关地址，空串表示跟随默认。
+   *
+   * 为什么要能分开配：不同环节的活儿性质不一样——记忆官只做摘要，走便宜的网关就够；
+   * 主笔写正文要文笔，值得走贵的。两个网关的密钥往往也不一样，所以密钥也能分开配。
+   */
+  roleBaseUrls: Record<AiRole, string>
+  /** 各角色单独用的密钥，空串表示跟随默认 */
+  roleApiKeys: Record<AiRole, string>
   temperature: number
   /** 单次输出上限。推理模型会先花掉一部分额度思考，给少了正文会是空的 */
   maxTokens: number
@@ -144,6 +153,22 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
   apiKey: '',
   defaultModel: '',
   roleModels: {
+    outline: '',
+    planner: '',
+    detailer: '',
+    writer: '',
+    polisher: '',
+    memory: '',
+  },
+  roleBaseUrls: {
+    outline: '',
+    planner: '',
+    detailer: '',
+    writer: '',
+    polisher: '',
+    memory: '',
+  },
+  roleApiKeys: {
     outline: '',
     planner: '',
     detailer: '',
@@ -204,6 +229,25 @@ export const JOB_KIND_LABEL: Record<AiJobKind, string> = {
   draft: '主笔创作',
   polish: '润色归档',
   memory: '连续性记忆',
+}
+
+/**
+ * 作业的「环节」→ 配置里的「角色」。
+ *
+ * 两套名字有两处不一样，别想当然：
+ * - 细纲作业叫 `chapter-outline`，配置里的角色叫 `detailer`（细纲师）
+ * - 本卷规划作业叫 `volume-plan`，配置里的角色叫 `planner`（规划师）
+ *
+ * ⚠️ 这是「按环节换网关 / 换密钥 / 换模型」的**唯一依据**。
+ * 以后加环节时，这里漏一项，那个环节就会悄悄用默认配置（不报错，但配的东西不生效）。
+ */
+export const ROLE_OF_JOB_KIND: Record<AiJobKind, AiRole> = {
+  outline: 'outline',
+  'volume-plan': 'planner',
+  'chapter-outline': 'detailer',
+  draft: 'writer',
+  polish: 'polisher',
+  memory: 'memory',
 }
 
 /* -------------------------------------------------------------- 创作项目 */

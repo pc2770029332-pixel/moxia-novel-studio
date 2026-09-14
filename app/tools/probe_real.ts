@@ -62,6 +62,23 @@ const config: AiConfig = {
     polisher: '',
     memory: '',
   },
+  /* 真机跑的时候所有环节都用同一套网关和密钥；想分开配是 App 设置页里的事 */
+  roleBaseUrls: {
+    outline: '',
+    planner: '',
+    detailer: '',
+    writer: '',
+    polisher: '',
+    memory: '',
+  },
+  roleApiKeys: {
+    outline: '',
+    planner: '',
+    detailer: '',
+    writer: '',
+    polisher: '',
+    memory: '',
+  },
   /* 推理模型会先花掉一部分额度思考，给少了正文会是空的 */
   temperature: Number(env('AI_TEMPERATURE', '0.8')) || 0.8,
   maxTokens: Number(env('AI_MAX_TOKENS', '32000')) || 32000,

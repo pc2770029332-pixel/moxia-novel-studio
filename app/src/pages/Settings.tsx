@@ -7,10 +7,22 @@ import { describeError, downloadBackupFile, pickBackupFile } from '../lib/export
 import { goBack } from '../lib/router'
 import { toast } from '../lib/toast'
 import { describeAiError, listModels, testConnection } from '../lib/ai'
-import { setRoleModel, updateAiConfig, useAiConfig } from '../lib/aiConfig'
+import {
+  baseUrlForRole,
+  endpointForRole,
+  hasOwnEndpoint,
+  modelForRole,
+  roleEndpointWarning,
+  setRoleApiKey,
+  setRoleBaseUrl,
+  setRoleModel,
+  updateAiConfig,
+  useAiConfig,
+} from '../lib/aiConfig'
 import { AI_ROLES, type AiRole } from '../lib/types'
 
-const APP_VERSION = '0.3.7'
+/* 版本号由构建时从 package.json 注入（见 vite.config.ts），别在这里手抄 */
+const APP_VERSION = __APP_VERSION__
 
 const PREVIEW_TEXT =
   '他推开那扇门的时候，外面的雨正下得没有道理。屋里没有开灯，只有炉火在墙角慢慢地烧。'
@@ -29,10 +41,17 @@ export function Settings() {
 
   const [showKey, setShowKey] = useState(false)
   const [models, setModels] = useState<string[]>([])
+  /** 这批模型是从哪个网关拉回来的。换了网关就得重拉，不然会把上一家的模型名摆给领导选 */
+  const [modelsFrom, setModelsFrom] = useState('')
   const [picking, setPicking] = useState<PickTarget | null>(null)
   const [pulling, setPulling] = useState(false)
   const [testing, setTesting] = useState(false)
   const [testMsg, setTestMsg] = useState('')
+
+  /** 哪几个环节的「单独设置」面板是摊开的（默认全收起，页面才不至于长得没边） */
+  const [expandedRoles, setExpandedRoles] = useState<Partial<Record<AiRole, boolean>>>({})
+  const [testingRole, setTestingRole] = useState<AiRole | null>(null)
+  const [roleTestMsg, setRoleTestMsg] = useState<Partial<Record<AiRole, string>>>({})
 
   useEffect(() => {
     void store.storageEstimate().then(setUsage)
@@ -87,14 +106,17 @@ export function Settings() {
   /* ------------------------------------------------------------ AI 相关动作 */
 
   const openPicker = async (target: PickTarget) => {
-    if (models.length > 0) {
+    /* 拉哪一家的模型，取决于这一环用哪个网关——单独配过就拉那一家的 */
+    const baseUrl = target === 'default' ? ai.baseUrl.trim() : baseUrlForRole(ai, target)
+    if (models.length > 0 && modelsFrom === baseUrl) {
       setPicking(target)
       return
     }
     setPulling(true)
     try {
-      const list = await listModels(ai)
+      const list = await listModels(target === 'default' ? ai : endpointForRole(ai, target))
       setModels(list)
+      setModelsFrom(baseUrl)
       setPicking(target)
     } catch (error) {
       toast('拉取模型失败：' + describeAiError(error))
@@ -119,6 +141,23 @@ export function Settings() {
       setTestMsg('没通：' + describeAiError(error))
     } finally {
       setTesting(false)
+    }
+  }
+
+  /**
+   * 单独测某一环：用的就是这一环真正会用的那套网关、密钥、模型
+   * （没单独配的项会自动借默认的，跟真跑的时候一模一样）。
+   */
+  const runRoleTest = async (role: AiRole) => {
+    setTestingRole(role)
+    setRoleTestMsg((prev) => ({ ...prev, [role]: '' }))
+    try {
+      const reply = await testConnection(endpointForRole(ai, role), modelForRole(ai, role))
+      setRoleTestMsg((prev) => ({ ...prev, [role]: `通了。模型回了「${reply}」` }))
+    } catch (error) {
+      setRoleTestMsg((prev) => ({ ...prev, [role]: '没通：' + describeAiError(error) }))
+    } finally {
+      setTestingRole(null)
     }
   }
 
@@ -251,35 +290,131 @@ export function Settings() {
           </div>
         </div>
 
-        <div className="section-title">各环节用哪个模型</div>
+        <div className="section-title">各环节单独设置（可选）</div>
         <div className="list">
-          {AI_ROLES.map((role) => (
-            <div className="row" key={role.key} style={{ display: 'block' }}>
-              <div className="row__label">{role.label}</div>
-              <div className="row__hint" style={{ marginBottom: 8 }}>
-                {role.duty} · {role.hint}
-              </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input
-                  className="input"
-                  value={ai.roleModels[role.key]}
-                  placeholder={ai.defaultModel ? `留空 = ${ai.defaultModel}` : '留空 = 用默认模型'}
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(event) => setRoleModel(role.key, event.target.value)}
-                  style={{ flex: 1, minWidth: 0 }}
-                />
+          <div className="row" style={{ display: 'block' }}>
+            <div className="row__hint">
+              上面那套（网关 / 密钥 / 模型）六个环节共用。哪一环想用别的，就点开它单独填；
+              <b>留空的项一律用上面那套</b>，所以不点开它，连通性跟以前一模一样。
+            </div>
+          </div>
+
+          {AI_ROLES.map((role) => {
+            const open = Boolean(expandedRoles[role.key])
+            const own = hasOwnEndpoint(ai, role.key)
+            const warn = roleEndpointWarning(ai, role.key)
+            const model = modelForRole(ai, role.key)
+            return (
+              <div className="row" key={role.key} style={{ display: 'block' }}>
                 <button
                   type="button"
-                  className="btn btn--ghost"
-                  disabled={pulling}
-                  onClick={() => void openPicker(role.key)}
+                  className="more-toggle"
+                  data-role={role.key}
+                  data-field="toggle"
+                  aria-expanded={open}
+                  onClick={() =>
+                    setExpandedRoles((prev) => ({ ...prev, [role.key]: !prev[role.key] }))
+                  }
                 >
-                  选择
+                  <span className={'more-toggle__tri' + (open ? ' more-toggle__tri--open' : '')} />
+                  <span className="more-toggle__label">{role.label}</span>
+                  <span className="more-toggle__hint">
+                    {own ? '已单独配' : '用默认'}
+                    {model ? ` · ${model}` : ''}
+                  </span>
                 </button>
+
+                {open ? (
+                  <div style={{ marginTop: 10 }}>
+                    <div className="row__hint" style={{ marginBottom: 10 }}>
+                      {role.duty} · {role.hint}
+                    </div>
+
+                    <div className="row__label" style={{ marginBottom: 4 }}>
+                      这一环的模型
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+                      <input
+                        className="input"
+                        data-role={role.key}
+                        data-field="model"
+                        value={ai.roleModels[role.key]}
+                        placeholder={
+                          ai.defaultModel ? `留空 = ${ai.defaultModel}` : '留空 = 用默认模型'
+                        }
+                        autoComplete="off"
+                        spellCheck={false}
+                        onChange={(event) => setRoleModel(role.key, event.target.value)}
+                        style={{ flex: 1, minWidth: 0 }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn--ghost"
+                        disabled={pulling}
+                        onClick={() => void openPicker(role.key)}
+                      >
+                        选择
+                      </button>
+                    </div>
+
+                    <div className="row__label" style={{ marginBottom: 4 }}>
+                      这一环的网关
+                    </div>
+                    <input
+                      className="input"
+                      data-role={role.key}
+                      data-field="baseUrl"
+                      value={ai.roleBaseUrls[role.key]}
+                      placeholder={ai.baseUrl ? `留空 = ${ai.baseUrl}` : '留空 = 用上面的默认网关'}
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) => setRoleBaseUrl(role.key, event.target.value)}
+                      style={{ marginBottom: 10 }}
+                    />
+
+                    <div className="row__label" style={{ marginBottom: 4 }}>
+                      这一环的密钥
+                    </div>
+                    <input
+                      className="input"
+                      data-role={role.key}
+                      data-field="apiKey"
+                      type={showKey ? 'text' : 'password'}
+                      value={ai.roleApiKeys[role.key]}
+                      placeholder="留空 = 用上面的默认密钥"
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) => setRoleApiKey(role.key, event.target.value)}
+                      style={{ marginBottom: 10 }}
+                    />
+
+                    {warn ? (
+                      <div className="ai-error--soft" style={{ marginBottom: 10 }}>
+                        {warn}
+                      </div>
+                    ) : null}
+
+                    <button
+                      type="button"
+                      className="btn btn--ghost"
+                      data-role={role.key}
+                      data-field="test"
+                      style={{ width: '100%' }}
+                      disabled={testingRole === role.key}
+                      onClick={() => void runRoleTest(role.key)}
+                    >
+                      {testingRole === role.key ? '正在测试…' : '测这一环'}
+                    </button>
+                    {roleTestMsg[role.key] ? (
+                      <div className="row__hint" style={{ marginTop: 8 }}>
+                        {roleTestMsg[role.key]}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
 
         <div className="section-title">AI 高级设置</div>
