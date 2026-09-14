@@ -98,13 +98,16 @@ export function PolishRunner({ bookId }: { bookId: string }) {
     [chapters]
   )
 
-  /* 默认停在「第一个还没归档的」；都归档了就停在最后一章 */
+  /* 默认停在「第一个还没归档的」；都归档了就停在最后一章。
+     ⚠️ 必须用函数式写法拿到最新章号，别读闭包里的 `chapterNo`（原因见 DraftRunner 同款注释）。 */
   useEffect(() => {
     if (targets.length === 0) return
-    if (targets.some((item) => item.chapterNo === chapterNo)) return
-    const pending = targets.find((item) => !item.content.trim())
-    setChapterNo((pending ?? targets[targets.length - 1]).chapterNo)
-  }, [targets, chapterNo])
+    setChapterNo((prev) => {
+      if (targets.some((item) => item.chapterNo === prev)) return prev
+      const pending = targets.find((item) => !item.content.trim())
+      return (pending ?? targets[targets.length - 1]).chapterNo
+    })
+  }, [targets])
 
   const current = targets.find((item) => item.chapterNo === chapterNo)
   const currentDraft = current?.draft ?? ''

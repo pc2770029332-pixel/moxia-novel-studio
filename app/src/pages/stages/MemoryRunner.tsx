@@ -93,13 +93,16 @@ export function MemoryRunner({ bookId }: { bookId: string }) {
     [chapters, plans]
   )
 
-  /* 默认停在「第一个还没记的」；都记了就停在最后一章 */
+  /* 默认停在「第一个还没记的」；都记了就停在最后一章。
+     ⚠️ 必须用函数式写法拿到最新章号，别读闭包里的 `chapterNo`（原因见 DraftRunner 同款注释）。 */
   useEffect(() => {
     if (targets.length === 0) return
-    if (targets.some((item) => item.chapterNo === chapterNo)) return
-    const pending = targets.find((item) => !item.memory.trim())
-    setChapterNo((pending ?? targets[targets.length - 1]).chapterNo)
-  }, [targets, chapterNo])
+    setChapterNo((prev) => {
+      if (targets.some((item) => item.chapterNo === prev)) return prev
+      const pending = targets.find((item) => !item.memory.trim())
+      return (pending ?? targets[targets.length - 1]).chapterNo
+    })
+  }, [targets])
 
   const current = targets.find((item) => item.chapterNo === chapterNo)
   const currentContent = current?.content ?? ''

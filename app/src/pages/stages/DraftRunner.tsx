@@ -98,19 +98,36 @@ export function DraftRunner({ bookId }: { bookId: string }) {
   /**
    * 默认停在「第一个还没写的章」；没有就停在最后一章。
    *
-   * ⚠️ 一定要等 `chapters` 真的读回来再算。这里的 `targets` 是从 `plans`（细纲）铺出来的，
-   * 而「写没写过」看得是 `chapters` 里的 draft / content。章节还没到手时，
-   * 每一章看起来都是「没写过」，第一个待办就被算成第 1 章；
-   * 偏偏下面那句「已经选中的章还在列表里就别动」会让这个错一直错下去——
-   * 于是 AI 该写第 4 章，页面却死死停在第 1 章。
-   * （第 6 步的调度器验收抓到的就是这个：一路跑卡在「主笔创作 第 1 章」不动。）
+   * ⚠️ 两条踩过的坑，都跟「章节行是异步读回来的」有关：
+   *
+   * 1. **一定要等 `chapters` 真的读回来再算。** `targets` 是从 `plans`（细纲）铺出来的，
+   *    而「写没写过」看的是 `chapters` 里的 draft / content。章节还没到手时，
+   *    每一章看起来都是「没写过」，第一个待办就被算成第 1 章。
+   *    （第 6 步的调度器验收抓到的就是这个：一路跑卡在「主笔创作 第 1 章」不动。）
+   *
+   * 2. **一律用函数式写法 `setChapterNo(prev => …)`，不要在这里读闭包里的 `chapterNo`。**
+   *    React 的**被动 effect 有可能推迟到下一次事件之后才冲刷**。真实发生的顺序是：
+   *    ① 章节读回来了，这一轮渲染提交（此时 `chapterNo` 还是 0）；
+   *    ② 领导的手指（或验收脚本）正好在这一瞬间点了第 3 章，`setChapterNo(3)` 先入队；
+   *    ③ React 这才去冲刷上面那个 effect —— 它闭包里读到的是**旧值 0**，
+   *       判定「选中的章不在列表里」，于是又入队一个「第一个还没写的章」；
+   *    ④ 两条更新按顺序生效，后入队的那个赢 → **领导刚点的章被覆盖掉**。
+   *    表现就是「点哪一章都跳到同一章去」，而且时有时无（取决于点击有没有压在这个缝里）。
+   *
+   *    ⚠️ 用 `useRef` 存一份「最新的章号」**修不了这个**：ref 是在渲染期间赋值的，
+   *    ②里那次渲染还没发生，ref 里仍是旧值。只有函数式写法按更新队列取 `prev`，
+   *    拿到的才是「已经排在前面的那次点击」的值。
+   *    （v0.3.8 修。反向验证过：退回老写法跑两遍，第二遍就复现了
+   *      「点了第 1 章，按钮却写着『让主笔写第 4 章』」。）
    */
   useEffect(() => {
     if (!chaptersLoaded || targets.length === 0) return
-    if (targets.some((item) => item.chapterNo === chapterNo)) return
-    const pending = targets.find((item) => !item.draft.trim() && !item.content.trim())
-    setChapterNo((pending ?? targets[targets.length - 1]).chapterNo)
-  }, [chaptersLoaded, targets, chapterNo])
+    setChapterNo((prev) => {
+      if (targets.some((item) => item.chapterNo === prev)) return prev
+      const pending = targets.find((item) => !item.draft.trim() && !item.content.trim())
+      return (pending ?? targets[targets.length - 1]).chapterNo
+    })
+  }, [chaptersLoaded, targets])
 
   const current = targets.find((item) => item.chapterNo === chapterNo)
   const savedDraft = current?.draft ?? ''
