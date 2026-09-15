@@ -1,6 +1,6 @@
 /** 本卷规划 + 章节细纲环节（一次 3 章，本卷规划并在这批里一起出）。 */
 import { useEffect, useState } from 'react'
-import { TopBar } from '../../components/ui'
+import { TopBar, ConfirmModal } from '../../components/ui'
 import { IconBack, IconPlay, IconSpark, IconStop } from '../../components/icons'
 import * as store from '../../lib/store'
 import * as jobs from '../../lib/jobs'
@@ -8,7 +8,7 @@ import { abortJob, continueJob, runJob } from '../../lib/runner'
 import { describeAiError } from '../../lib/ai'
 import { isAiReady, modelForRole, useAiConfig } from '../../lib/aiConfig'
 import { buildDetailMessages, DETAIL_BATCH, parseDetailOutput } from '../../lib/prompts'
-import { judgeDetail } from '../../lib/scheduler'
+import { judgeDetail, batchGate, blockerStage, blockerText, type BatchBlocker } from '../../lib/scheduler'
 import { navigate } from '../../lib/router'
 import { countChars, errorMessage } from '../../lib/text'
 import { toast } from '../../lib/toast'
@@ -51,6 +51,9 @@ export function DetailRunner({ bookId }: { bookId: string }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [openPlan, setOpenPlan] = useState<number | null>(null)
+  /* 上一批（三章）还没跑完的时候，拦住这一批。见 scheduler.ts 的 batchGate */
+  const [blocker, setBlocker] = useState<BatchBlocker | null>(null)
+  const [skipOpen, setSkipOpen] = useState(false)
 
   const model = modelForRole(ai, 'detailer')
   const reach = reachOf(plans)
@@ -88,6 +91,24 @@ export function DetailRunner({ bookId }: { bookId: string }) {
            恢复成「接着写」：内容还在库里，按钮走断点续写。 */
         setJob(existing)
       }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [bookId, ready, fromChapter])
+
+  /**
+   * 上一批（三章）跑完了没。
+   *
+   * 批内三章之间不卡，卡的是「**开新一批**」：这一批的主笔 / 润色 / 记忆全跑完，
+   * 才让生成下一批细纲。领导 2026-09-15 定的规矩，理由见 scheduler.ts 的 batchGate。
+   */
+  useEffect(() => {
+    if (!ready) return
+    let alive = true
+    void (async () => {
+      const found = await batchGate(bookId, fromChapter)
+      if (alive) setBlocker(found)
     })()
     return () => {
       alive = false
@@ -175,6 +196,29 @@ export function DetailRunner({ bookId }: { bookId: string }) {
     } finally {
       setBusy(false)
     }
+  }
+
+  /**
+   * 空闲态那颗大按钮。
+   *
+   * 开**新**一批细纲之前先过闸门：上一批（三章）的主笔 / 润色 / 记忆没跑完就拦住，
+   * 把「卡在第几章、缺什么」摆给他看。确实想跳过，得再点一次确认框里的
+   * 「我知道，跳过」才放行——**两道，防手滑**（领导 2026-09-15 定的）。
+   *
+   * ⚠️ **「接着写」不过闸门**：那一批已经开了头，半截晾在那儿比什么都糟。
+   * 闸门管的是「开新的一批」，不是「把手上这批做完」。
+   */
+  const startBatch = async () => {
+    if (busy) return
+    if (!halfJob) {
+      const found = await batchGate(bookId, fromChapter)
+      if (found) {
+        setBlocker(found)
+        setSkipOpen(true)
+        return
+      }
+    }
+    await run(halfJob ? 'continue' : 'fresh')
   }
 
   const stop = () => {
@@ -289,6 +333,19 @@ export function DetailRunner({ bookId }: { bookId: string }) {
           >
             <span className="notice__title">先跑全书大纲</span>
             <span className="notice__sub">细纲要照着大纲排，先去把大纲跑出来</span>
+          </button>
+        ) : null}
+
+        {phase === 'idle' && blocker && !halfJob ? (
+          <button
+            type="button"
+            className="notice"
+            onClick={() => navigate({ name: 'stage', bookId, stage: blockerStage(blocker) })}
+          >
+            <span className="notice__title">上一批还没跑完</span>
+            <span className="notice__sub">
+              {blockerText(blocker)}。三章算一批，这一批跑完才开第 {fromChapter}–{lastChapter} 章。点这里去补。
+            </span>
           </button>
         ) : null}
 
@@ -447,7 +504,7 @@ export function DetailRunner({ bookId }: { bookId: string }) {
             type="button"
             className="btn btn--primary btn--block"
             disabled={busy || !hasOutline}
-            onClick={() => void run(halfJob ? 'continue' : 'fresh')}
+            onClick={() => void startBatch()}
           >
             <IconPlay size={18} />{' '}
             {halfJob
@@ -456,6 +513,21 @@ export function DetailRunner({ bookId }: { bookId: string }) {
           </button>
         )}
       </div>
+
+      {/* 硬要跳过闸门：再确认一次才放行（防手滑）。见上面 startBatch */}
+      <ConfirmModal
+        open={skipOpen}
+        title="上一批还没跑完"
+        desc={
+          blocker
+            ? `${blockerText(blocker)}。跳过的话，第 ${fromChapter} 章往后写的时候，主笔就拿不到这几章的「前情提要」和「未回收伏笔」，容易前后矛盾、伏笔没人收。真要跳过吗？`
+            : ''
+        }
+        confirmText="我知道，跳过"
+        danger
+        onConfirm={() => void run(halfJob ? 'continue' : 'fresh')}
+        onClose={() => setSkipOpen(false)}
+      />
     </div>
   )
 }

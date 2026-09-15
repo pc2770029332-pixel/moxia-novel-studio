@@ -224,6 +224,31 @@ const clickBottom = (needle) =>
 /** 假网关一共收到几个请求 */
 const callCount = async () => Number(await evalJs('window.__mock.calls.length'))
 
+/**
+ * 点细纲页那颗大按钮，**顺手把批次闸门过掉**。
+ *
+ * v0.3.14 起，细纲开新一批之前会检查「上一批三章跑完没」（见 scheduler.ts 的 batchGate）。
+ * 这个验收脚本前面几节是「先把细纲全出了，正文再慢慢写」的走法，必然会被闸门拦住。
+ * 这里替领导把确认框里的「我知道，跳过」点掉，好继续测别的东西。
+ * **闸门本身拦不拦得住，第【13】节专门测**，别拿这个函数当证据。
+ *
+ * 返回 true = 确实弹了闸门（说明它生效了）。
+ */
+const clickDetailMain = async () => {
+  await evalJs(`document.querySelector('.bottom-bar .btn--primary').click(); true`)
+  await sleep(500)
+  const blocked = await evalJs(`!!document.querySelector('.modal')`)
+  if (blocked) {
+    await evalJs(`(() => {
+      const node = [...document.querySelectorAll('.modal .btn')].find((n) => (n.textContent || '').includes('跳过'))
+      if (!node) throw new Error('闸门弹了确认框，但里面没有「跳过」按钮')
+      node.click()
+      return true
+    })()`)
+  }
+  return blocked
+}
+
 /** 等第 count 个请求真的发出去（不要睡固定毫秒） */
 async function waitForCalls(count, timeout = 25000) {
   const deadline = Date.now() + timeout
@@ -717,7 +742,7 @@ await evalJs(`(() => {
   window.__mock.stallAfter = 6
   return true
 })()`)
-await evalJs(`document.querySelector('.bottom-bar .btn--primary').click(); true`)
+await clickDetailMain()
 await waitFor('.ai-bar--live')
 await waitForText('.ai-bar--live', '已收到', 15000)
 await sleep(900)
@@ -863,6 +888,17 @@ await evalJs(`(() => {
   return true
 })()`)
 await clickBottom('接着写')
+await sleep(500)
+/* ★ 「接着写」是**把手上的这批做完**，不是开新的一批——闸门不该拦它。
+   拦了的话，半截稿就永远晾在那儿了。 */
+if (await evalJs(`!!document.querySelector('.modal')`)) {
+  problems.push('★ 「接着写」半截稿也被闸门拦住了——续写不算开新批，不该拦')
+  await evalJs(`(() => {
+    const node = [...document.querySelectorAll('.modal .btn')].find((n) => (n.textContent || '').includes('跳过'))
+    if (node) node.click()
+    return true
+  })()`)
+}
 await waitFor('.block-card', 40000)
 
 const resumed = JSON.parse(
@@ -926,7 +962,7 @@ if (reach6 !== 6) problems.push(`续跑后应当有 6 条细纲，实际 ${reach
 console.log('\n【5】网关报错要说人话')
 
 await evalJs(`(() => { window.__mock.mode = 'auth'; window.__mock.stallAfter = -1; return true })()`)
-await evalJs(`document.querySelector('.bottom-bar .btn--primary').click(); true`)
+await clickDetailMain()
 await waitFor('.ai-error', 20000)
 const friendly = await evalJs(`(document.querySelector('.ai-error__body') || {}).textContent || ''`)
 console.log('  报错文案：', friendly)
@@ -1267,6 +1303,17 @@ const clickedChapter1 = await evalJs(`(() => {
 console.log('  点到第 1 章了吗 =', clickedChapter1)
 try {
   await waitFor('.block-card__name', 8000)
+  /* ⚠️ 光等标题框不够。正文框里的字是在一个 effect 里填进去的（见 DraftRunner 的
+     「不在跑也不在审的时候，框里显示的就是已经收下的那份」），可能比标题框慢半拍；
+     这时下面那句 `bodyLen < 500` 就会报「这条检查无效」——**偶发过一次**。
+     所以这里再等正文框真的填上字，再往下走。 */
+  for (let i = 0; i < 40; i += 1) {
+    const filled = Number(
+      await evalJs(`((document.querySelector('.block-card__area') || {}).value || '').length`)
+    )
+    if (filled >= 500) break
+    await sleep(200)
+  }
 } catch {
   const dump = await evalJs(`JSON.stringify({
     hash: location.hash,
@@ -2241,6 +2288,140 @@ await evalJs(`(async () => {
 })()`)
 await evalJs(`location.hash = '#/shelf'; true`)
 await sleep(500)
+
+/* ============================================================
+   【13】批次闸门：上一批三章没跑完，不许开下一批细纲
+   ------------------------------------------------------------
+   领导 2026-09-15 反馈：第 1、2 章的记忆没跑，照样能生成第 3 章，
+   他问「那我设置这样一个流程有啥用」。这一节盯的就是新加的这道闸门：
+   拦得住、说清卡在哪一章缺什么、硬要跳要点两次、**拦住时一个请求都不许发**。
+   ============================================================ */
+
+console.log('\n【13】批次闸门（上一批三章没跑完，不许开下一批细纲）')
+
+/* 单独造一本，别动上面那本已经跑完的书 */
+const gateBookId = String(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const types = await import('/src/lib/types.ts')
+    const book = await store.createBook('闸门试验')
+    const project = await store.getProject(book.id)
+    await store.saveProject({
+      ...project,
+      brief: { ...project.brief, totalChapters: 12 },
+      outline: '## 一、核心设定\\n闸门试验用的大纲。\\n## 七、伏笔与回收\\n- 抽屉里那份不属于他的工牌',
+    })
+    /* 第 1–3 章的细纲都在；第 1 章的初稿和定稿也有，**就是没有记忆卡** */
+    for (const no of [1, 2, 3]) {
+      await store.savePlan({
+        id: types.planId(book.id, no),
+        bookId: book.id,
+        chapterNo: no,
+        outline: '第 ' + no + ' 章细纲：时间地点：周一上午。',
+        memory: '',
+        updatedAt: Date.now(),
+      })
+    }
+    const first = await store.ensureChapterAt(book.id, 1)
+    if (first) {
+      await store.saveChapterDraft(first.id, '第 1 章初稿。' + '雨声打在玻璃上，他没有回头。'.repeat(20), '第 1 章')
+      await store.saveChapterContent(first.id, '第 1 章正文。' + '雨声打在玻璃上，他没有回头。'.repeat(20))
+    }
+    return book.id
+  })()`)
+)
+
+await evalJs(`location.hash = '#/stage/' + ${JSON.stringify(gateBookId)} + '/chapter-outline'; true`)
+await waitFor('.stage-head')
+await sleep(700)
+
+const gated = JSON.parse(
+  await evalJs(`JSON.stringify({
+    notices: [...document.querySelectorAll('.notice')].map((n) => n.textContent).join(' | '),
+    main: [...document.querySelectorAll('.bottom-bar .btn')].map((n) => n.textContent.trim()).join(' | '),
+  })`)
+)
+console.log('  细纲页（上一批没跑完）：', JSON.stringify(gated))
+if (!gated.notices.includes('上一批还没跑完')) problems.push('★ 上一批没跑完时，细纲页没有提示')
+if (!gated.notices.includes('第 1 章还差')) problems.push('★ 提示没讲清卡在哪一章缺什么：' + gated.notices)
+if (!gated.notices.includes('记忆卡')) problems.push('★ 提示没点出缺的是记忆卡：' + gated.notices)
+if (!gated.main.includes('生成第 4')) problems.push('★ 细纲页下一批应当从第 4 章起：' + gated.main)
+await checkOverflow('细纲页-被闸门拦住')
+await shot('44-batch-gate-blocked')
+
+/* 点大按钮 → 必须弹确认框，而且**一个请求都不许发** */
+const beforeGate = await callCount()
+await clickBottom('生成第')
+await sleep(600)
+const gateModal = JSON.parse(
+  await evalJs(`JSON.stringify({
+    title: (document.querySelector('.modal__title') || {}).textContent || '',
+    text: (document.querySelector('.modal') || {}).textContent || '',
+  })`)
+)
+console.log('  点「生成下一批」之后：', JSON.stringify(gateModal))
+if (!gateModal.title.includes('上一批还没跑完')) problems.push('★ 被闸门拦住时没有弹确认框')
+if (!gateModal.text.includes('跳过')) problems.push('★ 确认框里没给「硬要跳过」的出口')
+if (!gateModal.text.includes('第 1 章还差')) problems.push('★ 确认框没把卡在哪讲清楚：' + gateModal.text)
+if ((await callCount()) !== beforeGate) problems.push('★ 被闸门拦住时不该发请求')
+await shot('45-batch-gate-confirm')
+
+/* 点「取消」→ 还是不发请求，确认框要关掉 */
+const cancelled = await evalJs(`(() => {
+  const node = [...document.querySelectorAll('.modal .btn')].find((n) => (n.textContent || '').includes('取消'))
+  if (!node) return false
+  node.click()
+  return true
+})()`)
+if (!cancelled) problems.push('★ 被闸门拦住时，确认框上没有「取消」')
+await sleep(500)
+if ((await callCount()) !== beforeGate) problems.push('★ 在确认框上点「取消」之后不该发请求')
+if (await evalJs(`!!document.querySelector('.modal')`)) problems.push('点「取消」之后确认框没关掉')
+
+/* 再来一次，这回点「我知道，跳过」→ 放行，请求真的发出去 */
+await evalJs(`(() => {
+  window.__mock.mode = 'sse'
+  window.__mock.stallAfter = -1
+  window.__mock.delay = 0
+  window.__mock.reply = () => ${JSON.stringify(DETAIL_REPLY)}
+  return true
+})()`)
+try {
+  await clickBottom('生成第')
+} catch (error) {
+  problems.push('★ 被拦住之后底部按钮不对了：' + error.message)
+}
+await sleep(500)
+const skipped = await evalJs(`(() => {
+  const node = [...document.querySelectorAll('.modal .btn')].find((n) => (n.textContent || '').includes('跳过'))
+  if (!node) return false
+  node.click()
+  return true
+})()`)
+if (!skipped) problems.push('★ 被闸门拦住时，确认框上没有「跳过」（硬要跳的出口）')
+try {
+  await waitForCalls(beforeGate + 1)
+  console.log('  硬要跳过之后：请求数', beforeGate, '→', await callCount())
+} catch (error) {
+  problems.push('★ 点了「跳过」之后请求没发出去：' + error.message)
+}
+await sleep(600)
+await shot('46-batch-gate-skipped')
+
+/* 收尾：停下，把这本临时书删掉，别留在库里 */
+await evalJs(`(() => {
+  const node = [...document.querySelectorAll('.bottom-bar .btn')].find((n) => (n.textContent || '').includes('停下'))
+  if (node) node.click()
+  return true
+})()`)
+await sleep(500)
+await evalJs(`location.hash = '#/shelf'; true`)
+await sleep(500)
+await evalJs(`(async () => {
+  const store = await import('/src/lib/store.ts')
+  await store.deleteBook(${JSON.stringify(gateBookId)})
+  return true
+})()`)
 
 /* ---------------------------------------------------------- 收尾 */
 
