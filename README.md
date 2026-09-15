@@ -118,7 +118,8 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
 /usr/local/bin/npm run verify           # 手机视口自动验收（见下）
 /usr/local/bin/npm run verify:ai        # AI 底座验收（注入假网关，不花额度）
 /usr/local/bin/npm run verify:stage     # AI 环节验收（六环 + 一路跑真跑一遍，不花额度）
-/usr/local/bin/npm run test:prompts     # 提示词与安全阀单测（154 条，0.05 秒，不用起浏览器）
+/usr/local/bin/npm run verify:live      # 线上冒烟：直接打开线上真地址验一遍（发布后跑）
+/usr/local/bin/npm run test:prompts     # 提示词与安全阀单测（166 条，0.05 秒，不用起浏览器）
 ```
 
 ### 自动验收（改完代码一定要跑）
