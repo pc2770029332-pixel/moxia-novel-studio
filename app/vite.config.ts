@@ -1,4 +1,6 @@
-import { version } from './package.json' with { type: 'json' }
+/* ⚠️ 必须用「默认导入 + 取属性」：JSON 模块按规范只提供 default 导出，
+   写成 `import { version }` 虽然能用，但每次构建都会告警。 */
+import pkg from './package.json' with { type: 'json' }
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
@@ -9,7 +11,7 @@ export default defineConfig({
   base: './',
   plugins: [react()],
   define: {
-    __APP_VERSION__: JSON.stringify(version),
+    __APP_VERSION__: JSON.stringify(pkg.version),
   },
   server: {
     host: '127.0.0.1',
