@@ -607,6 +607,16 @@ await sleep(600)
 await shot('06-detail-streaming')
 await waitFor('.block-card', 40000)
 
+/* ★ v0.3.13：细纲也要看得到「未回收伏笔」。
+   排事件的人得知道哪些线还没收，不然伏笔回收没人排计划。 */
+const detailSawForeshadow = await evalJs(`(() => {
+  const call = window.__mock.calls[window.__mock.calls.length - 1]
+  const all = ((call.body && call.body.messages) || []).map((m) => m.content).join('\\n')
+  return all.includes('【未回收伏笔】')
+})()`)
+console.log('  细纲请求里有「未回收伏笔」层 =', detailSawForeshadow)
+if (!detailSawForeshadow) problems.push('★ 细纲的请求里没有「未回收伏笔」这一段')
+
 const blocks = JSON.parse(
   await evalJs(`JSON.stringify({
     count: document.querySelectorAll('.block-card').length,
@@ -1637,6 +1647,35 @@ if (!chain.foreshadow) problems.push('★ 第 1 章记忆卡里的伏笔没有�
 if (!chain.recap) problems.push('第 1 章记忆卡的人物状态没有进到第 5 章的「前情提要」')
 if (!chain.hasPlanBlock) problems.push('第 5 章的请求里没有细纲层')
 await shot('33-chain-memory-to-draft')
+
+/* ★ 串联验证（v0.3.13 方案 A）：记忆官写进库的那张卡，细纲这一环也要读得到。
+   用**库里真实的数据**装配一次细纲提示词，证明「记忆 → 细纲」这条链是通的。 */
+console.log('\n  串联验证：记忆卡 → 细纲的伏笔层')
+const chainDetail = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const prompts = await import('/src/lib/prompts.ts')
+    const bookId = ${JSON.stringify(bookId)}
+    const messages = prompts.buildDetailMessages({
+      project: await store.getProject(bookId),
+      cards: await store.listCards(bookId),
+      plans: await store.listPlans(bookId),
+      fromChapter: 7,
+      count: 3,
+      volumeNo: 1,
+    })
+    const all = messages.map((m) => m.content).join('\\n')
+    return JSON.stringify({
+      hasBlock: all.includes('【未回收伏笔】'),
+      carries: all.includes('第 1 章之后还没收：抽屉里那份不属于他的工牌'),
+      hasRecentPlans: all.includes('【前面几章的细纲】'),
+    })
+  })()`)
+)
+console.log('  细纲提示词：', JSON.stringify(chainDetail))
+if (!chainDetail.hasBlock) problems.push('★ 细纲的提示词里没有「未回收伏笔」这一段')
+if (!chainDetail.carries) problems.push('★ 第 1 章记忆卡里的伏笔没有进到细纲的提示词里')
+if (!chainDetail.hasRecentPlans) problems.push('细纲的提示词里没有「前面几章的细纲」')
 
 /* ---------------------------------------------------------- 退回重写 */
 

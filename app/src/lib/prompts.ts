@@ -220,13 +220,24 @@ export function outlineMissingSections(text: string): string[] {
 
 /* ------------------------------------------------- 本卷规划 + N 章细纲（合并） */
 
+/**
+ * 细纲这一环喂进去的东西，顺序固定：
+ * 创作任务书 → 人物卡 → 全书大纲 → 本卷规划 → 前面几章的细纲 → **未回收伏笔** → 要写的内容。
+ *
+ * ⚠️ 「未回收伏笔」是 v0.3.13 补的（方案 A）。补之前细纲只看「计划」（前面几章的细纲），
+ * 看不到「实际还没收的线」，于是**伏笔回收没人排计划**——主笔手里虽有清单，
+ * 但细纲没给它安排场景，只能硬塞或者干脆忘掉。长篇里伏笔失约多半出在这儿。
+ */
 const DETAIL_SYSTEM = `你是一位擅长写分集细纲的编剧。你写的细纲要让主笔不加思考就能直接开笔。
 
 铁律：
 1. 细到能拍。时间地点、出场人物、发生什么、说了什么、情绪怎么走，都要写出来。
 2. 禁止「两人发生冲突」「气氛变得紧张」这种没有信息量的概括，要写出具体是什么冲突。
 3. 人物卡里写死的设定（姓名、身份、性格、关系、习惯）一律不许改；本卷规划里定下的事件必须发生。
-4. 严格按用户要求的标记输出，标题原样照抄。不要写开场白，不要解释，不要在结尾加总结。`
+4. **管住伏笔**。参考「未回收伏笔」那一段：这一批里到了该回收的时候，就把回收这件事
+   安排进对应章节的事件里（写清楚在哪一章、怎么收）；还没到时候的别提前用掉，
+   也别让一条线一直悬着没人管。
+5. 严格按用户要求的标记输出，标题原样照抄。不要写开场白，不要解释，不要在结尾加总结。`
 
 export function buildDetailMessages(options: {
   project: ProjectState
@@ -261,6 +272,7 @@ ${project.outline.trim() || '（还没写，请你先按任务书自行推断主
 
 ${volumePlanBlock(project, fromChapter)}
 ${recentPlansBlock(plans, fromChapter)}
+${foreshadowBlock(project, plans, fromChapter)}
 【要写的内容】
 现在写第 ${fromChapter} 章到第 ${last} 章，一共 ${count} 章。
 
@@ -406,10 +418,29 @@ export function memoryBlock(plans: ChapterPlan[], uptoChapter: number, keep = ME
 const EMPTY_ITEM = /^[（(]?\s*(暂无|无|没有|空|略|none)\s*[)）]?$/i
 
 /**
+ * 「未回收伏笔」这一层最多列几条。
+ *
+ * 这是个保险丝：正常的长篇到收尾也到不了 80 条，真到了说明该收的没收完，
+ * 但**绝不能让它没上限**（见下面的说明）。
+ */
+export const FORESHADOW_KEEP = 80
+
+/**
  * 未回收伏笔：大纲里的伏笔清单 + 各章记忆卡里仍标着「未回收伏笔」的。
  *
  * 记忆卡是记忆官按 `MEMORY_SECTIONS` 分段产出的（`## 未回收伏笔` 下面一行一条），
  * 所以这里按段抠。也容忍模型直接写成「未回收伏笔：xxx」一行（没有分段标题）。
+ *
+ * ★ **同一件事只列一次**（v0.3.13 修，别退回去）。
+ *
+ * 记忆卡是**滚动**的：每一张都把上一张的清单原样往下传，只有回收掉的才删。
+ * 于是第 1 章埋的那条线，会在第 1、2、3……每一张卡里各出现一遍。
+ * 早先这里是「把每张卡的清单**并起来**」——同一件事最多被列 N 遍，
+ * 这一层随章号**平方级膨胀**：写到第 120 章能涨到 28 万字，请求直接被撑爆。
+ * （实测见 `tools/probe_context_size.ts`。）
+ *
+ * 现在按「同一句话」去重，只保留**最近一次**出现的章号——那才是
+ * 「到第几章为止还没收」的准确说法。
  */
 export function foreshadowBlock(
   project: ProjectState,
@@ -418,27 +449,40 @@ export function foreshadowBlock(
 ): string {
   const list = outlineSection(project.outline, '七、伏笔与回收')
 
-  const carried: string[] = []
+  /** 去重键 → 这件事最后一次被标记为「还没收」是在第几章 */
+  const latest = new Map<string, { item: string; chapterNo: number }>()
+
   for (const plan of plans) {
     if (plan.chapterNo >= uptoChapter || !plan.memory.trim()) continue
 
+    const collected: string[] = []
     const block = sectionOf(plan.memory, '未回收伏笔', MEMORY_SECTIONS)
     if (block) {
       for (const raw of block.split('\n')) {
         const item = raw.replace(/^[-*•\s]+/, '').trim()
-        if (!item || EMPTY_ITEM.test(item)) continue
-        carried.push(`第 ${plan.chapterNo} 章之后还没收：${item}`)
+        if (item && !EMPTY_ITEM.test(item)) collected.push(item)
       }
-      continue
+    } else {
+      for (const raw of plan.memory.split('\n')) {
+        const matched = /^[-*•\s]*未回收伏笔\s*[:：]\s*(.+)$/.exec(raw.trim())
+        if (matched && !EMPTY_ITEM.test(matched[1].trim())) collected.push(matched[1].trim())
+      }
     }
 
-    for (const raw of plan.memory.split('\n')) {
-      const matched = /^[-*•\s]*未回收伏笔\s*[:：]\s*(.+)$/.exec(raw.trim())
-      if (matched && !EMPTY_ITEM.test(matched[1].trim())) {
-        carried.push(`第 ${plan.chapterNo} 章之后还没收：${matched[1].trim()}`)
+    for (const item of collected) {
+      /* 去重键：抹掉空白再比，容忍「同一句话被抄成不同缩进」 */
+      const key = item.replace(/\s+/g, '')
+      const seen = latest.get(key)
+      if (!seen || plan.chapterNo > seen.chapterNo) {
+        latest.set(key, { item, chapterNo: plan.chapterNo })
       }
     }
   }
+
+  const carried = [...latest.values()]
+    .sort((a, b) => b.chapterNo - a.chapterNo)
+    .slice(0, FORESHADOW_KEEP)
+    .map((one) => `第 ${one.chapterNo} 章之后还没收：${one.item}`)
 
   let text = '【未回收伏笔】\n'
   text += list

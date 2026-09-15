@@ -9,6 +9,8 @@ import {
   draftShortfall,
   draftUsable,
   feedbackBlock,
+  FORESHADOW_KEEP,
+  foreshadowBlock,
   MEMORY_INPUTS,
   MEMORY_SECTIONS,
   memoryMissingSections,
@@ -382,6 +384,85 @@ const noMemoryText = userTextOf(
 )
 expect('没有记忆卡时用前几章细纲当前情', noMemoryText.includes('还没有记忆卡') && noMemoryText.includes('林砚入职'))
 expect('没有人物卡时也不至于崩', noMemoryText.includes('【人物档案】'))
+
+/* ============================================================
+   未回收伏笔：同一件事只列一次（v0.3.13 修）
+   ============================================================ */
+
+console.log('\n【未回收伏笔：同一件事只列一次】')
+
+const cardWith = (chapterNo: number, items: string[]) =>
+  planOf(
+    chapterNo,
+    '- 细纲',
+    `## 本章发生了什么\n甲。\n## 人物状态\n- 林砚：在查账\n## 未回收伏笔\n` +
+      items.map((one) => `- ${one}`).join('\n')
+  )
+
+/* 滚动记忆卡：第 1 章埋的线，后面每一张卡都原样带着往下传 */
+const rollingCards = [
+  cardWith(1, ['茶水间那通电话是谁打的']),
+  cardWith(2, ['茶水间那通电话是谁打的', '抽屉里那份工牌']),
+  cardWith(3, ['茶水间那通电话是谁打的', '抽屉里那份工牌', '名单上第一个名字']),
+]
+const rollingText = foreshadowBlock(book({ outline: draftProject.outline }), rollingCards, 4)
+const timesOf = (needle: string) => rollingText.split(needle).length - 1
+
+expect(
+  '同一件事只列一次，不再每张卡抄一遍',
+  timesOf('茶水间那通电话是谁打的') === 1,
+  `实得 ${timesOf('茶水间那通电话是谁打的')} 遍`
+)
+expect(
+  '标的是「最近一次」出现的章号',
+  rollingText.includes('第 3 章之后还没收：茶水间那通电话是谁打的')
+)
+expect(
+  '三件事一件都没丢',
+  ['茶水间那通电话是谁打的', '抽屉里那份工牌', '名单上第一个名字'].every((one) =>
+    rollingText.includes(one)
+  )
+)
+expect('大纲第七段的伏笔清单照样带着', rollingText.includes('第 6 章回收'))
+
+/* 保险丝：条数有上限，不能随章号无限涨 */
+const manyCards = Array.from({ length: 200 }, (_, i) =>
+  cardWith(i + 1, [`线索第 ${i + 1} 号还没解释`])
+)
+const capped = foreshadowBlock(book({}), manyCards, 300)
+const cappedCount = capped.split('\n').filter((line) => line.startsWith('- 第 ')).length
+expect(
+  `条数封顶在 ${FORESHADOW_KEEP} 条`,
+  cappedCount === FORESHADOW_KEEP,
+  `实得 ${cappedCount} 条`
+)
+expect('封顶时留下的是最近的', capped.includes('线索第 200 号'))
+
+/* ============================================================
+   细纲也拿得到未回收伏笔（v0.3.13 方案 A）
+   ============================================================ */
+
+console.log('\n【细纲：也拿得到未回收伏笔】')
+
+const detailWithMemory = userTextOf(
+  buildDetailMessages({
+    project: book({ brief: briefWith(120), outline: draftProject.outline }),
+    cards,
+    plans: rollingCards,
+    fromChapter: 4,
+    count: 3,
+    volumeNo: 1,
+  })
+)
+expect('细纲提示词里有【未回收伏笔】这一段', detailWithMemory.includes('【未回收伏笔】'))
+expect('细纲能看到「还没收」的线', detailWithMemory.includes('茶水间那通电话是谁打的'))
+expect(
+  '细纲里那段「已经埋下、还没回收的」是伏笔块产出的',
+  detailWithMemory.includes('已经埋下、还没回收的')
+)
+expect('细纲的规矩里明确要求「管住伏笔」', detailWithMemory.includes('管住伏笔'))
+expect('前面几章的细纲还在，没被顶掉', detailWithMemory.includes('【前面几章的细纲】'))
+expect('本卷规划还在', detailWithMemory.includes('【本卷规划】'))
 
 console.log('\n【主笔：上一章结尾怎么截】')
 const paras = Array.from({ length: 30 }, (_, i) => `第${i}段` + '字'.repeat(96)).join('\n')

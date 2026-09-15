@@ -1,7 +1,7 @@
 {
   "name": "moxia",
   "private": true,
-  "version": "0.3.12",
+  "version": "0.3.13",
   "description": "墨匣 · 手机上的小说创作台",
   "type": "module",
   "scripts": {
