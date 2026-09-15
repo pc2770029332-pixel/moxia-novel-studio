@@ -12,6 +12,7 @@
     "verify": "node tools/verify_mobile.mjs",
     "verify:ai": "node tools/verify_ai.mjs",
     "verify:stage": "node tools/verify_stage.mjs",
+    "verify:live": "node tools/verify_live.mjs",
     "test:prompts": "rolldown tools/probe_prompts.ts -f esm -p node -o /tmp/moxia-prompts.mjs && node /tmp/moxia-prompts.mjs",
     "probe:real": "rolldown tools/probe_real.ts -f esm -p node -o /tmp/moxia-real.mjs && node /tmp/moxia-real.mjs",
     "pack": "vite build && rm -rf ../site && cp -R dist ../site"
