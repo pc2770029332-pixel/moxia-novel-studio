@@ -48,3 +48,14 @@ tmp/
 小说创作/
 output/
 *.local.md
+
+# ===== 安卓壳（Capacitor）=====
+# 工程源码（manifest / 图标 / gradle 配置）要入库 —— 那是「后悔药」；
+# 下面这些是能重新生成的中间产物，不入库，免得每次打包都刷一大片 diff。
+android/.gradle/
+android/local.properties
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+android/capacitor-cordova-android-plugins/
+# 注意：`build/` 上面已经忽略了，android/app/build/ 也一并覆盖

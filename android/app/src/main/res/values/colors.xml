@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 墨匣品牌配色。跟 app/tools/make_icons.py 里的常量保持一致：
+         BG 墨棕 #6B4F3A / PAGE 纸白 #F7F6F3 / LINE 淡墨 #A88A6C
+         Capacitor 的模板在 styles.xml 里引用了这三个名字却没给定义
+         （编译居然能过，因为 AppTheme 实际没被用上），这里补上。 -->
+    <color name="colorPrimary">#6B4F3A</color>
+    <color name="colorPrimaryDark">#543D2D</color>
+    <color name="colorAccent">#A88A6C</color>
+</resources>

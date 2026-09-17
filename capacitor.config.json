@@ -1,0 +1,12 @@
+{
+  "appId": "com.pengzhi.moxia",
+  "appName": "墨匣",
+  "webDir": "site",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": true
+  }
+}

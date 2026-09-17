@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- adaptive icon 的背景层。跟 app/tools/make_icons.py 里的 BG（墨棕）保持一致，
+         改配色时两边一起改，否则图标会出现「色块拼不上」的缝。 -->
+    <color name="ic_launcher_background">#6B4F3A</color>
+</resources>

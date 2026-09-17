@@ -28,14 +28,26 @@ def in_rrect(px: float, py: float, x0: float, y0: float, x1: float, y1: float, r
     return dx * dx + dy * dy <= r * r
 
 
-def render(size: int, rounded: bool, glyph_scale: float) -> bytes:
-    """返回 RGBA 像素数据（已降采样）。"""
+def render(
+    size: int,
+    rounded: bool,
+    glyph_scale: float,
+    radius_ratio: float = 0.22,
+    draw_bg: bool = True,
+) -> bytes:
+    """返回 RGBA 像素数据（已降采样）。
+
+    radius_ratio —— 背景圆角半径占边长的比例，0.22 是常规圆角方块，0.5 就是正圆。
+    draw_bg      —— False 表示**不画背景**，只留纸页图形（透明底）。
+                    安卓 adaptive icon 的 foreground 要的就是这个：
+                    背景由 <background> 那一层单独提供，前景必须透明。
+    """
     big = size * SS
     unit = big / 100.0  # 用百分比坐标，方便缩放
 
     # 背景
     if rounded:
-        bg = (0.0, 0.0, big, big, unit * 22)
+        bg = (0.0, 0.0, big, big, unit * 100 * radius_ratio)
     else:
         bg = (0.0, 0.0, big, big, 0.0)
 
@@ -62,17 +74,20 @@ def render(size: int, rounded: bool, glyph_scale: float) -> bytes:
         for x in range(big):
             sx = x + 0.5
             sy = y + 0.5
-            if not in_rrect(sx, sy, *bg):
+            if draw_bg and not in_rrect(sx, sy, *bg):
                 row += b"\x00\x00\x00\x00"
                 continue
-            color = BG
+            color = BG if draw_bg else None
             if in_rrect(sx, sy, *page):
                 color = PAGE
                 for rect in lines:
                     if in_rrect(sx, sy, *rect):
                         color = LINE
                         break
-            row += bytes((color[0], color[1], color[2], 255))
+            if color is None:
+                row += b"\x00\x00\x00\x00"
+            else:
+                row += bytes((color[0], color[1], color[2], 255))
         rows.append(row)
 
     # 降采样（按 alpha 预乘，避免边缘发黑）
@@ -98,10 +113,11 @@ def render(size: int, rounded: bool, glyph_scale: float) -> bytes:
     return bytes(out)
 
 
-def write_png(path: str, size: int, pixels: bytes) -> None:
-    stride = size * 4
+def write_png(path: str, width: int, height: int, pixels: bytes) -> None:
+    """写一张 RGBA PNG。宽高分开传（启动画面是长方形的）。"""
+    stride = width * 4
     raw = bytearray()
-    for y in range(size):
+    for y in range(height):
         raw.append(0)
         raw += pixels[y * stride : (y + 1) * stride]
 
@@ -113,7 +129,7 @@ def write_png(path: str, size: int, pixels: bytes) -> None:
             + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
         )
 
-    header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
     png = (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", header)
@@ -137,7 +153,7 @@ def main() -> None:
     ]
     for name, size, rounded, glyph_scale in jobs:
         path = os.path.join(out_dir, name)
-        write_png(path, size, render(size, rounded, glyph_scale))
+        write_png(path, size, size, render(size, rounded, glyph_scale))
         print(f"生成 {name}  {size}x{size}  {os.path.getsize(path)} 字节")
 
 
