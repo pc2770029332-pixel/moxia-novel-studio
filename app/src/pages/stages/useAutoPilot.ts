@@ -14,6 +14,7 @@
 import { useEffect, useRef } from 'react'
 import * as autoRun from '../../lib/autoRun'
 import { useAutoRun } from '../../lib/autoRun'
+import { holdKeepAwake } from '../../lib/keepAwake'
 import { navigate } from '../../lib/router'
 import { nextTask, stageName as stageLabel, type Verdict } from '../../lib/scheduler'
 import { toast } from '../../lib/toast'
@@ -94,6 +95,21 @@ export function useAutoPilot(options: AutoPilotOptions): void {
       stepping.current = false
     }
   }
+
+  /* ★ 屏幕常亮：有活儿在干的时候别让手机息屏（领导 2026-09-16 选的方案）。
+   *
+   * 两种情况都要：
+   *   · 这一页正在生成（`phase === 'running'`）——**手动点一次「生成」也算**。
+   *     领导自己点一下跑一章，照样是几分钟的长活，息屏一样会掐断它。
+   *   · 一路跑整体活着（`auto.active && !auto.waiting`）——补上「这一环刚收下、
+   *     下一页还没跑起来」的空档，别在那几百毫秒里把屏幕放掉。
+   * 审核点等待 / 暂停 / 停住 → 立刻归还，恢复正常的息屏策略。
+   *
+   * 用「持有者」而不是直接 on/off：一路跑会在环节页之间跳，
+   * 旧页卸载和新页挂载是同一批渲染，直接 on/off 会互相盖掉（详见 keepAwake.ts）。
+   * 网页版是 no-op。 */
+  const keepScreenOn = options.phase === 'running' || (auto.active && !auto.waiting)
+  useEffect(() => (keepScreenOn ? holdKeepAwake() : undefined), [keepScreenOn])
 
   useEffect(() => {
     const cur = latest.current

@@ -298,7 +298,7 @@ export function MemoryRunner({ bookId }: { bookId: string }) {
       />
 
       <div className="page">
-        <AutoBanner bookId={bookId} stage="memory" chapterNo={chapterNo} />
+        <AutoBanner bookId={bookId} stage="memory" chapterNo={chapterNo} busy={phase === 'running'} />
         <StageHead stage="memory" model={model} />
 
         {!isAiReady(ai) ? <AiNotice /> : null}

@@ -340,7 +340,7 @@ export function PolishRunner({ bookId }: { bookId: string }) {
       />
 
       <div className="page">
-        <AutoBanner bookId={bookId} stage="polish" chapterNo={chapterNo} />
+        <AutoBanner bookId={bookId} stage="polish" chapterNo={chapterNo} busy={phase === 'running'} />
         <StageHead stage="polish" model={model} />
 
         {!isAiReady(ai) ? <AiNotice /> : null}

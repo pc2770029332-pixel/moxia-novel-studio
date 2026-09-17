@@ -3,7 +3,7 @@
 一个装在安卓手机上、像 App 一样使用的小说创作工作台。稿子存在手机本地，断网也能写。
 
 > 当前状态：**第二版六步全部完成 —— 六环全通，而且能「一路跑到底」了；第二版到此收工**
-> 最新存档：`v0.3.14-gate-20260915`（批次闸门：上一批三章没跑完，不许开下一批细纲；**已发到手机**）
+> 最新存档：`v0.3.15-android-20260917`（安卓 App 版 + 干活时屏幕不灭；APK 在桌面上）
 
 ---
 
@@ -120,6 +120,7 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
 /usr/local/bin/npm run verify:stage     # AI 环节验收（六环 + 一路跑真跑一遍，不花额度）
 /usr/local/bin/npm run verify:live      # 线上冒烟：直接打开线上真地址验一遍（发布后跑）
 /usr/local/bin/npm run test:prompts     # 提示词与安全阀单测（166 条，0.05 秒，不用起浏览器）
+/usr/local/bin/npm run test:keepawake   # 屏幕常亮单测（18 条，0.2 秒，不用起浏览器、不用手机）
 ```
 
 ### 自动验收（改完代码一定要跑）
@@ -185,6 +186,7 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
     │   │   ├── prompts.ts         # 提示词装配 + AI 输出解析（大纲 / 细纲九层 / 润色七层 / 记忆卡）
     │   │   ├── scheduler.ts       # 调度器：下一步干什么 + 五个安全阀判定
     │   │   ├── autoRun.ts         # 一路跑的总控状态（跑几步、轮到谁、停在哪儿等审核）
+    │   │   ├── keepAwake.ts       # 干活时不让手机息屏（App 里才生效，网页版空操作）
     │   │   └── toast.ts
     │   └── pages/
     │       ├── stages/            # 五个 AI 环节各一个文件 + shared.tsx（公共零件）
@@ -197,9 +199,12 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
     │       └── ...                # 书架 / 立项任务书 / 书详情(流水线) / 写作 / 设定 / 设置
     └── tools/
         ├── make_icons.py          # 生成主屏图标（纯标准库）
+        ├── make_android_icons.py  # 生成安卓图标 15 个 + 启动图 22 张（纯标准库）
         ├── probe_prompts.ts       # 提示词解析单测（rolldown 打包后直接跑）
+        ├── probe_keepawake.ts     # 屏幕常亮单测（造假的安卓桥，含「换页不许误关」）
         ├── verify_mobile.mjs      # 手机视口自动验收
         ├── verify_ai.mjs          # AI 底座验收（注入假网关，不碰真实接口）
+        ├── verify_live.mjs        # 线上冒烟（直接开线上真地址）
         └── verify_stage.mjs       # AI 环节验收（假网关跑完整条链路，含一路跑到底）
 ```
 
@@ -219,6 +224,48 @@ https://dafbeb541bf14a6b88747d0de6be71ec.sg.agentos-app.run
 
 **注意**：稿子存在这台手机的浏览器存储里。虽然会自动保存，但**建议每隔一段时间点一次
 「设置 → 导出整库备份」**，把备份文件存到网盘或电脑。清理浏览器数据会清掉稿子。
+
+### 安卓 App（APK）—— 装在手机上的那一版
+
+**桌面上的 `墨匣-0.3.15-安卓版.apk`**，微信「文件传输助手」发到手机 → 点开安装。
+
+⚠️ **网页版和 App 版的稿子是两个地方**（各自存在打开它的那个容器里）。
+搬家：**在网页版里导出备份 → 在 App 版里导入备份**。
+（App 里的「导出」目前点不动，安卓套壳不认网页那种下载方式；**导出请在网页版做**。）
+
+**套壳是 Capacitor 8.5**，工程在仓库根目录（`android/` + `capacitor.config.json`）：
+
+```bash
+cd /Users/pengzhi/Desktop/全流程小说创作       # ★ 注意是仓库根，不是 app/
+unset NODE_OPTIONS                            # 必做（托管 node 的 FS shim 会拦 mkdir/symlink）
+
+# 1) 先在 app/ 里出新产物（网页版和 App 用的是同一份）
+cd app && /usr/local/bin/npm run pack && cd ..
+
+# 2) 同步进安卓工程并打包
+/usr/local/bin/npm run sync                   # cap sync android（把 site/ 拷进 assets/public）
+/usr/local/bin/npm run apk                    # = cap sync + gradlew assembleDebug
+# 产物：android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+**★ 几个必踩的坑（都踩过了）：**
+
+1. **`webDir` 指向 `site/`**，不是 `app/dist`。跟线上发布用**同一份产物**，`npm run pack`
+   一次更新两边，不会跑偏。
+2. **Gradle 必须用 JDK 21 跑**，别用 Android Studio 自带的 Java 25——
+   Gradle 8.14.3 内置的 Groovy 读不懂 Java 25 的 class 文件（`Unsupported class file major version 69`）。
+   已在 `android/gradle.properties` 钉死 `org.gradle.java.home`。
+   （`gradlew --version` 能跑**不代表**能编译：它只打印版本号。）
+3. **版本号要手动同步两处**：`app/package.json` 的 `version`（网页版显示的那个，
+   由 `vite.config.ts` 注入）和 `android/app/build.gradle` 的 `versionCode` / `versionName`。
+   换算：`0.3.15 → 315`（主×10000 + 次×100 + 修订）。
+4. **图标和启动图是脚本生成的**，别手改 png：`app/tools/make_android_icons.py`
+   （15 个图标 + 22 张启动图）。⚠️ 启动图的资源目录名限定符顺序是
+   **方向 → night → 密度**（`drawable-port-night-hdpi`），**写反了不报错，只默默忽略**，
+   然后一直用兜底图。
+5. **Capacitor 的 WebView 没有 `DownloadListener`、不处理 `blob:`** →
+   网页那种 `<a download>` + Blob 的导出在 App 里**静默失败**（所以搬家要在网页版做）。
+   `onShowFileChooser`（选文件）是有的，所以「导入备份」能用。
 
 ### 改完之后怎么更新线上版本
 

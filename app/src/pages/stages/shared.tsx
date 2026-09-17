@@ -8,6 +8,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { pauseAutoRun, useAutoRun } from '../../lib/autoRun'
+import { isKeptAwake } from '../../lib/keepAwake'
 import { navigate } from '../../lib/router'
 import * as store from '../../lib/store'
 import { toast } from '../../lib/toast'
@@ -150,6 +151,46 @@ export function resumeMode(job: AiJob | null): 'continue' | 'restart' {
 }
 
 /**
+ * 「屏幕不会灭」的小提示。
+ *
+ * 领导 2026-09-16 拍板的方案：干活的时候不让手机息屏，这样长任务不会被息屏掐断。
+ * 这个提示的作用是**让他看得见这功能真的生效了**——否则他只是「觉得好像没灭」，
+ * 万一是手机自己设置的就白高兴一场。
+ *
+ * 只在安卓 App 里会出现：网页版 `isKeptAwake()` 永远返回 false。
+ * ⚠️ 故意渲染成 `.auto-banner` 的**兄弟节点**，不塞进横幅里——
+ * `verify_stage.mjs` 会读 `.auto-banner` 的 textContent 做断言，塞进去会污染。
+ */
+function KeepAwakeHint({ active }: { active: boolean }) {
+  const [awake, setAwake] = useState(false)
+  useEffect(() => {
+    if (!active) {
+      setAwake(false)
+      return
+    }
+    let alive = true
+    const check = () => {
+      void isKeptAwake().then((v) => {
+        if (alive) setAwake(v)
+      })
+    }
+    check()
+    const timer = setInterval(check, 2000)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
+  }, [active])
+
+  if (!awake) return null
+  return (
+    <p className="keep-awake-hint">
+      屏幕不会灭，让它自己跑就行。跑完 / 你按暂停，就恢复正常的自动息屏。
+    </p>
+  )
+}
+
+/**
  * 一路跑的横幅。挂在每个环节页面的顶上。
  *
  * 标题永远是「这一环该干什么」+「还剩几步没做」，让领导一眼知道机器在替他干什么。
@@ -158,50 +199,65 @@ export function AutoBanner({
   bookId,
   stage,
   chapterNo,
+  /** 这一页现在正在生成（手动点一次「生成」也算）——决定要不要显示「屏幕不会灭」 */
+  busy = false,
 }: {
   bookId: string
   stage: StageKey
   chapterNo: number
+  busy?: boolean
 }) {
   const auto = useAutoRun()
   /* ⚠️ 一定要认书：一路跑是「这一本」的事。
      只判 `auto.bookId` 非空的话，甲书在跑（或停在审核点）时，
      打开乙书的任何一个环节页都会顶一条跟它无关的横幅。 */
-  if (!auto.bookId || auto.bookId !== bookId) return null
+  const mine = Boolean(auto.bookId) && auto.bookId === bookId
+
+  /* 手动点一次「生成」也是长活，屏幕一样不能灭——所以「屏幕不会灭」的提示
+     不跟着横幅走：没横幅（没在一路跑）的时候它也得能出来。 */
+  const awake = busy || (mine && auto.active && !auto.waiting)
+
+  if (!mine) return <KeepAwakeHint active={awake} />
 
   /* 停住 / 等审核的那句话最要紧，先摆出来 */
   if (auto.note) {
     return (
-      <div className="auto-banner auto-banner--halt">
-        <span className="auto-banner__title">
-          {auto.waiting ? '到你点头了' : '一路跑停住了'}
-        </span>
-        <span className="auto-banner__note">{auto.note}</span>
-        {auto.active ? (
-          <button type="button" className="mini" onClick={() => void pauseAutoRun()}>
-            暂停
-          </button>
-        ) : null}
-      </div>
+      <>
+        <div className="auto-banner auto-banner--halt">
+          <span className="auto-banner__title">
+            {auto.waiting ? '到你点头了' : '一路跑停住了'}
+          </span>
+          <span className="auto-banner__note">{auto.note}</span>
+          {auto.active ? (
+            <button type="button" className="mini" onClick={() => void pauseAutoRun()}>
+              暂停
+            </button>
+          ) : null}
+        </div>
+        <KeepAwakeHint active={awake} />
+      </>
     )
   }
 
   const here = auto.stage === stage
   return (
-    <div className="auto-banner">
-      <span className="pulse" />
-      <span className="auto-banner__title">一路跑：第 {auto.steps + 1} 步</span>
-      <span className="auto-banner__note">
-        {here
-          ? chapterNo > 0
-            ? `正在跑第 ${chapterNo} 章的「${stageInfoOf(stage).label}」`
-            : `正在跑「${stageInfoOf(stage).label}」`
-          : `轮到「${auto.stage ? stageInfoOf(auto.stage).label : ''}」了，正在跳过去`}
-      </span>
-      <button type="button" className="mini" onClick={() => void pauseAutoRun()}>
-        暂停
-      </button>
-    </div>
+    <>
+      <div className="auto-banner">
+        <span className="pulse" />
+        <span className="auto-banner__title">一路跑：第 {auto.steps + 1} 步</span>
+        <span className="auto-banner__note">
+          {here
+            ? chapterNo > 0
+              ? `正在跑第 ${chapterNo} 章的「${stageInfoOf(stage).label}」`
+              : `正在跑「${stageInfoOf(stage).label}」`
+            : `轮到「${auto.stage ? stageInfoOf(auto.stage).label : ''}」了，正在跳过去`}
+        </span>
+        <button type="button" className="mini" onClick={() => void pauseAutoRun()}>
+          暂停
+        </button>
+      </div>
+      <KeepAwakeHint active={awake} />
+    </>
   )
 }
 

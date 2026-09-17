@@ -519,6 +519,17 @@ textarea {
   color: var(--text);
 }
 
+/* 「屏幕不会灭」的提示。只在一路跑真跑着、且屏幕确实被锁亮时才出现。
+   故意做成横幅的兄弟节点：verify_stage.mjs 读 .auto-banner 的 textContent，
+   塞进横幅里会污染断言。 */
+.keep-awake-hint {
+  margin: -6px 0 12px;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
 .feedback {
   margin-bottom: 12px;
 }
