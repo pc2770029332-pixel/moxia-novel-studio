@@ -25,7 +25,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from make_icons import BG, PAGE, render, write_png  # noqa: E402
+from make_icons import BG, PAGE, SS, in_rrect, render, write_png  # noqa: E402
 
 # 传统图标尺寸（各密度）
 LAUNCHER = [
@@ -35,6 +35,18 @@ LAUNCHER = [
     ("xxhdpi", 144),
     ("xxxhdpi", 192),
 ]
+
+# 通知栏小图标尺寸（24dp 各密度）。放 drawable-*，**不是** mipmap-*。
+STAT_ICON = [
+    ("mdpi", 24),
+    ("hdpi", 36),
+    ("xhdpi", 48),
+    ("xxhdpi", 72),
+    ("xxxhdpi", 96),
+]
+
+# 通知栏图标里图形的缩放。状态栏那一条很窄，留点边。
+STAT_GLYPH = 0.72
 
 # adaptive icon 前景层尺寸（= 传统图标的 2.25 倍，安卓规范）
 FOREGROUND = [
@@ -71,6 +83,50 @@ SPLASH_BG_NIGHT = (20, 20, 18)    # #141412 跟 App 深色主题一致
 
 # 图标占短边的比例。启动画面上的 logo 不宜太大。
 SPLASH_ICON_FRAC = 0.34
+
+
+def render_stat_icon(size: int) -> bytes:
+    """状态栏/通知栏小图标：**纯白剪影 + 透明底**。
+
+    规矩（不按这个做出来会很难看）：
+      · 通知栏图标必须是「白色不透明区 = 可见部分」，系统自己按状态栏颜色上色。
+        所以**不能**放彩色图标。
+      · **不能带背景**——带背景的话整块会被涂成一个实心方块。
+      · 图形只留一个圆角纸页，**不画那三行字**：24dp 上每行不到 1 像素，只会糊成一团。
+    """
+    big = size * SS
+    unit = big / 100.0
+    gw = unit * 52 * STAT_GLYPH
+    gh = unit * 62 * STAT_GLYPH
+    x0 = (big - gw) / 2
+    y0 = (big - gh) / 2
+    page = (x0, y0, x0 + gw, y0 + gh, gw * 0.11)
+
+    rows = []
+    for y in range(big):
+        row = bytearray()
+        for x in range(big):
+            if in_rrect(x + 0.5, y + 0.5, *page):
+                row += b"\xff\xff\xff\xff"
+            else:
+                row += b"\x00\x00\x00\x00"
+        rows.append(row)
+
+    out = bytearray()
+    for y in range(size):
+        for x in range(size):
+            alpha = 0
+            for dy in range(SS):
+                row = rows[y * SS + dy]
+                base = (x * SS) * 4
+                for dx in range(SS):
+                    alpha += row[base + dx * 4 + 3]
+            total = SS * SS
+            if alpha == 0:
+                out += b"\x00\x00\x00\x00"
+            else:
+                out += bytes((255, 255, 255, alpha // total))
+    return bytes(out)
 
 
 def render_splash(w: int, h: int, bg: tuple, icon: bytes, icon_size: int) -> bytes:
@@ -149,6 +205,15 @@ def main() -> None:
         write_png(path, size, size, render(size, **kwargs))
         print(f"  {folder}/{name}  {size}x{size}  {os.path.getsize(path)} 字节")
 
+    # ---------- 通知栏小图标（前台服务要用）----------
+    # ⚠️ 文件名必须和 `foregroundService.ts` 里的 SMALL_ICON 一致（不含扩展名）。
+    for density, size in STAT_ICON:
+        out_dir = os.path.join(res, f"drawable-{density}")
+        os.makedirs(out_dir, exist_ok=True)
+        path = os.path.join(out_dir, "ic_stat_moxia.png")
+        write_png(path, size, size, render_stat_icon(size))
+        print(f"  drawable-{density}/ic_stat_moxia.png  {size}x{size}  {os.path.getsize(path)} 字节")
+
     # ---------- 启动画面 ----------
     # 同一个图标尺寸只渲染一次（白天/夜间共用），省掉重复计算
     icon_cache: dict[int, bytes] = {}
@@ -177,7 +242,8 @@ def main() -> None:
             write_png(path, w, h, render_splash(w, h, bg, icon_of(size), size))
             made += 1
     print(f"\n  启动画面 {made} 个（白天 {len(SPLASH)} + 夜间 {len(SPLASH)}）")
-    print(f"\n共 {len(jobs)} 个图标 + {made} 张启动图，已写入 {res}")
+    print(f"  通知栏小图标 {len(STAT_ICON)} 个（ic_stat_moxia）")
+    print(f"\n共 {len(jobs)} 个图标 + {made} 张启动图 + {len(STAT_ICON)} 个通知图标，已写入 {res}")
 
 
 if __name__ == "__main__":

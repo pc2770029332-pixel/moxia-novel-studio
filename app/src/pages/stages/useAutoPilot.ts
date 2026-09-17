@@ -14,6 +14,7 @@
 import { useEffect, useRef } from 'react'
 import * as autoRun from '../../lib/autoRun'
 import { useAutoRun } from '../../lib/autoRun'
+import { holdForegroundService, setForegroundText } from '../../lib/foregroundService'
 import { holdKeepAwake } from '../../lib/keepAwake'
 import { navigate } from '../../lib/router'
 import { nextTask, stageName as stageLabel, type Verdict } from '../../lib/scheduler'
@@ -96,20 +97,35 @@ export function useAutoPilot(options: AutoPilotOptions): void {
     }
   }
 
-  /* ★ 屏幕常亮：有活儿在干的时候别让手机息屏（领导 2026-09-16 选的方案）。
+  /* ★ 有活儿在干的时候，两件事一起办（领导 2026-09-16 / 09-17 两次选的方案）：
    *
-   * 两种情况都要：
+   * ① **屏幕常亮**（`holdKeepAwake`）——他坐在那儿看着的时候别息屏。
+   *    `FLAG_KEEP_SCREEN_ON` 是窗口级的，App 一退后台自然失效，不拖累省电。
+   * ② **前台服务**（`holdForegroundService`）——**切到别的应用 / 锁屏也继续跑**。
+   *    靠常驻通知把进程提到前台、拿局部唤醒锁让 CPU 别睡。
+   *
+   * 触发条件两种情况都要：
    *   · 这一页正在生成（`phase === 'running'`）——**手动点一次「生成」也算**。
    *     领导自己点一下跑一章，照样是几分钟的长活，息屏一样会掐断它。
    *   · 一路跑整体活着（`auto.active && !auto.waiting`）——补上「这一环刚收下、
-   *     下一页还没跑起来」的空档，别在那几百毫秒里把屏幕放掉。
-   * 审核点等待 / 暂停 / 停住 → 立刻归还，恢复正常的息屏策略。
+   *     下一页还没跑起来」的空档，别在那几百毫秒里把服务停掉。
+   * 审核点等待 / 暂停 / 停住 → 立刻归还（通知自动撤掉），别挂一条没用的通知。
    *
-   * 用「持有者」而不是直接 on/off：一路跑会在环节页之间跳，
-   * 旧页卸载和新页挂载是同一批渲染，直接 on/off 会互相盖掉（详见 keepAwake.ts）。
-   * 网页版是 no-op。 */
-  const keepScreenOn = options.phase === 'running' || (auto.active && !auto.waiting)
-  useEffect(() => (keepScreenOn ? holdKeepAwake() : undefined), [keepScreenOn])
+   * ⚠️ 两个都用「持有者」而不是直接 on/off：一路跑会在环节页之间跳，
+   * 旧页卸载和新页挂载是同一批渲染，直接 on/off 会互相盖掉（详见 `nativeHolder.ts`）。
+   * 网页版都是 no-op。 */
+  const working = options.phase === 'running' || (auto.active && !auto.waiting)
+  useEffect(() => (working ? holdKeepAwake() : undefined), [working])
+  useEffect(() => (working ? holdForegroundService() : undefined), [working])
+
+  /* 通知栏上那行字跟着进度走，领导在别的应用里瞄一眼就知道跑到哪了 */
+  useEffect(() => {
+    if (!working) return
+    const label = stageLabel(options.stage)
+    const where = options.chapterNo > 0 ? `第 ${options.chapterNo} 章的「${label}」` : `「${label}」`
+    setForegroundText(`正在跑${where}${auto.steps > 0 ? ` · 已完成 ${auto.steps} 步` : ''}`)
+  }, [working, options.stage, options.chapterNo, auto.steps])
+
 
   useEffect(() => {
     const cur = latest.current

@@ -35,9 +35,33 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
+
+        <!-- ★ 前台服务：让「切到别的应用 / 锁屏」也能继续写作（v0.3.16）。
+             两个类都来自 @capawesome-team/capacitor-android-foreground-service，
+             但服务/接收器必须由**我们**声明（插件自己的 manifest 只声明了通知权限）。
+
+             ⚠️ `android:foregroundServiceType` 必须和权限成对出现，
+                少一个在 Android 14+ 上会直接崩（MissingForegroundServiceTypeException）。
+                这里用 dataSync：干的就是「联网取数据」，语义最贴切。
+                它在 Android 15+ 有每天 6 小时的额度上限，对写小说远远够用。 -->
+        <service
+            android:name="io.capawesome.capacitorjs.plugins.foregroundservice.AndroidForegroundService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
+        <receiver
+            android:name="io.capawesome.capacitorjs.plugins.foregroundservice.NotificationActionBroadcastReceiver"
+            android:exported="false" />
     </application>
 
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- ★ 前台服务相关（v0.3.16）。三样缺一不可：
+         FOREGROUND_SERVICE          起前台服务的总权限（Android 9+）
+         FOREGROUND_SERVICE_DATA_SYNC 和上面的 foregroundServiceType="dataSync" 配对（Android 14+）
+         WAKE_LOCK                   插件会拿一把 PARTIAL_WAKE_LOCK，让息屏后 CPU 别睡 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 </manifest>

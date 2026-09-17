@@ -151,17 +151,19 @@ export function resumeMode(job: AiJob | null): 'continue' | 'restart' {
 }
 
 /**
- * 「屏幕不会灭」的小提示。
+ * 「正在写作」的说明条。
  *
- * 领导 2026-09-16 拍板的方案：干活的时候不让手机息屏，这样长任务不会被息屏掐断。
- * 这个提示的作用是**让他看得见这功能真的生效了**——否则他只是「觉得好像没灭」，
+ * 两件事一起说（领导 2026-09-16 / 09-17 两次问出来的）：
+ * ① 他看着的时候屏幕不会灭；② 切到别的应用 / 锁屏也会继续跑（靠前台服务）。
+ *
+ * 为什么要显示：**让他看得见功能真生效了**——否则他只是「觉得好像没灭」，
  * 万一是手机自己设置的就白高兴一场。
  *
  * 只在安卓 App 里会出现：网页版 `isKeptAwake()` 永远返回 false。
  * ⚠️ 故意渲染成 `.auto-banner` 的**兄弟节点**，不塞进横幅里——
  * `verify_stage.mjs` 会读 `.auto-banner` 的 textContent 做断言，塞进去会污染。
  */
-function KeepAwakeHint({ active }: { active: boolean }) {
+function WorkingHint({ active }: { active: boolean }) {
   const [awake, setAwake] = useState(false)
   useEffect(() => {
     if (!active) {
@@ -184,8 +186,8 @@ function KeepAwakeHint({ active }: { active: boolean }) {
 
   if (!awake) return null
   return (
-    <p className="keep-awake-hint">
-      屏幕不会灭，让它自己跑就行。跑完 / 你按暂停，就恢复正常的自动息屏。
+    <p className="working-hint">
+      正在写作：屏幕不会灭；<strong>切到别的应用或锁屏也会继续跑</strong>，通知栏有进度。
     </p>
   )
 }
@@ -217,7 +219,7 @@ export function AutoBanner({
      不跟着横幅走：没横幅（没在一路跑）的时候它也得能出来。 */
   const awake = busy || (mine && auto.active && !auto.waiting)
 
-  if (!mine) return <KeepAwakeHint active={awake} />
+  if (!mine) return <WorkingHint active={awake} />
 
   /* 停住 / 等审核的那句话最要紧，先摆出来 */
   if (auto.note) {
@@ -234,7 +236,7 @@ export function AutoBanner({
             </button>
           ) : null}
         </div>
-        <KeepAwakeHint active={awake} />
+        <WorkingHint active={awake} />
       </>
     )
   }
@@ -256,7 +258,7 @@ export function AutoBanner({
           暂停
         </button>
       </div>
-      <KeepAwakeHint active={awake} />
+      <WorkingHint active={awake} />
     </>
   )
 }

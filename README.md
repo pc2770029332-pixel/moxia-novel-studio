@@ -3,7 +3,7 @@
 一个装在安卓手机上、像 App 一样使用的小说创作工作台。稿子存在手机本地，断网也能写。
 
 > 当前状态：**第二版六步全部完成 —— 六环全通，而且能「一路跑到底」了；第二版到此收工**
-> 最新存档：`v0.3.15-android-20260917`（安卓 App 版 + 干活时屏幕不灭；APK 在桌面上）
+> 最新存档：`v0.3.16-background-20260917`（安卓 App 版 + **切到别的应用/锁屏也继续跑**；APK 在桌面上）
 
 ---
 
@@ -120,7 +120,7 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
 /usr/local/bin/npm run verify:stage     # AI 环节验收（六环 + 一路跑真跑一遍，不花额度）
 /usr/local/bin/npm run verify:live      # 线上冒烟：直接打开线上真地址验一遍（发布后跑）
 /usr/local/bin/npm run test:prompts     # 提示词与安全阀单测（166 条，0.05 秒，不用起浏览器）
-/usr/local/bin/npm run test:keepawake   # 屏幕常亮单测（18 条，0.2 秒，不用起浏览器、不用手机）
+/usr/local/bin/npm run test:native      # 原生开关单测（屏幕常亮 + 后台服务，38 条，0.3 秒，不用手机）
 ```
 
 ### 自动验收（改完代码一定要跑）
@@ -187,6 +187,9 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
     │   │   ├── scheduler.ts       # 调度器：下一步干什么 + 五个安全阀判定
     │   │   ├── autoRun.ts         # 一路跑的总控状态（跑几步、轮到谁、停在哪儿等审核）
     │   │   ├── keepAwake.ts       # 干活时不让手机息屏（App 里才生效，网页版空操作）
+    │   │   ├── foregroundService.ts # 后台继续跑：前台服务 + 常驻通知（App 里才生效）
+    │   │   ├── nativeHolder.ts    # 「有人用就开、最后一个放手才关」的记账（两个原生开关共用）
+    │   │   ├── nativeBridge.ts    # 拿原生插件的唯一入口（不 import 插件包，网页版自动 no-op）
     │   │   └── toast.ts
     │   └── pages/
     │       ├── stages/            # 五个 AI 环节各一个文件 + shared.tsx（公共零件）
@@ -201,7 +204,7 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
         ├── make_icons.py          # 生成主屏图标（纯标准库）
         ├── make_android_icons.py  # 生成安卓图标 15 个 + 启动图 22 张（纯标准库）
         ├── probe_prompts.ts       # 提示词解析单测（rolldown 打包后直接跑）
-        ├── probe_keepawake.ts     # 屏幕常亮单测（造假的安卓桥，含「换页不许误关」）
+        ├── probe_native.ts        # 原生开关单测（造假的安卓桥，含「换页不许误关」「快开快关不打架」）
         ├── verify_mobile.mjs      # 手机视口自动验收
         ├── verify_ai.mjs          # AI 底座验收（注入假网关，不碰真实接口）
         ├── verify_live.mjs        # 线上冒烟（直接开线上真地址）
@@ -227,7 +230,7 @@ https://dafbeb541bf14a6b88747d0de6be71ec.sg.agentos-app.run
 
 ### 安卓 App（APK）—— 装在手机上的那一版
 
-**桌面上的 `墨匣-0.3.15-安卓版.apk`**，微信「文件传输助手」发到手机 → 点开安装。
+**桌面上的 `墨匣-0.3.16-安卓版.apk`**，微信「文件传输助手」发到手机 → 点开安装。
 
 ⚠️ **网页版和 App 版的稿子是两个地方**（各自存在打开它的那个容器里）。
 搬家：**在网页版里导出备份 → 在 App 版里导入备份**。
@@ -266,6 +269,22 @@ cd app && /usr/local/bin/npm run pack && cd ..
 5. **Capacitor 的 WebView 没有 `DownloadListener`、不处理 `blob:`** →
    网页那种 `<a download>` + Blob 的导出在 App 里**静默失败**（所以搬家要在网页版做）。
    `onShowFileChooser`（选文件）是有的，所以「导入备份」能用。
+6. **「切到别的应用也继续跑」靠前台服务，不靠屏幕常亮**（v0.3.16）。
+   三样缺一不可，改动时别漏：
+   - `AndroidManifest.xml` 里 `<service ... android:foregroundServiceType="dataSync">`
+     **必须**和 `<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC">`
+     **成对**出现，少一个在 Android 14+ 上直接崩（`MissingForegroundServiceTypeException`）。
+     服务/接收器两个类要**我们自己**声明（插件自己的 manifest 只声明了通知权限）。
+   - 插件启动时会拿一把 **`PARTIAL_WAKE_LOCK`**（`WAKE_LOCK` 权限）——
+     息屏后 CPU 才不睡。**它不是屏幕常亮**，别混淆。
+   - Capacitor 的 `Bridge.shouldKeepRunning()` 默认 `true` →
+     `handlePause(keepRunning=true)` **不会** `setPaused(true)`，
+     也就是**网页里的 JS 计时器不会被暂停**。这条是默认行为，**别去改它**。
+   - 通知栏小图标 `res/drawable-<密度>/ic_stat_moxia.png` 由 `make_android_icons.py` 生成，
+     **必须白色剪影 + 透明底**（系统自己上色，带背景会被涂成一个实心方块），
+     文件名要和 `app/src/lib/foregroundService.ts` 里的 `SMALL_ICON` 一致。
+   - ⚠️ 小米 / 华为 / OPPO 等厂商有额外的省电策略，可能把前台服务也掐掉。
+     真机上出问题先让领导去「设置 → 应用管理 → 墨匣 → 电池」改成「无限制」。
 
 ### 改完之后怎么更新线上版本
 
