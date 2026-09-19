@@ -1525,3 +1525,160 @@ textarea {
   font-size: 13px;
   line-height: 1.8;
 }
+
+/* ---------------------------------------------------------- 策划聊天页 */
+
+/* 顶栏右侧的文字按钮（「自己填」） */
+.textbtn {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  color: var(--text-2);
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+.textbtn:active {
+  background: var(--surface-2);
+}
+
+/* 聊天页的滚动区：气泡靠 flex 对齐左右，底部给输入条留位 */
+.page--chat {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: calc(var(--safe-bottom) + 148px);
+}
+
+.notice {
+  padding: 14px 15px;
+  border-radius: 14px;
+  background: var(--accent-soft);
+  border: 0.5px solid var(--border);
+}
+
+.notice__title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+  margin-bottom: 6px;
+}
+
+.notice__body {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+
+.notice__actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.chat-empty {
+  padding: 8px 2px 0;
+}
+
+.chat-empty__lead {
+  margin: 0 0 16px;
+  font-size: 14px;
+  line-height: 1.75;
+  color: var(--text-2);
+}
+
+.chat-empty__starters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.starter {
+  text-align: left;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 0.5px solid var(--border);
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.starter:active {
+  opacity: 0.7;
+}
+
+.bubble {
+  max-width: 84%;
+  padding: 10px 13px;
+  border-radius: 14px;
+  font-size: 14px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.bubble--ai {
+  align-self: flex-start;
+  background: var(--bg-elevated);
+  border: 0.5px solid var(--border);
+  color: var(--text);
+  border-bottom-left-radius: 5px;
+}
+
+.bubble--me {
+  align-self: flex-end;
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-bottom-right-radius: 5px;
+}
+
+.bubble--wait {
+  color: var(--text-3);
+}
+
+.chat-problem {
+  align-self: flex-start;
+  max-width: 90%;
+  padding: 10px 13px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 0.5px solid var(--danger);
+  color: var(--danger);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.bottom-bar--chat {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.btn--sm {
+  height: 36px;
+  padding: 0 14px;
+  font-size: 13px;
+  align-self: flex-start;
+}
+
+.chat-compose {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.chat-compose__input {
+  flex: 1 1 auto;
+  min-height: 44px;
+  max-height: 132px;
+  resize: none;
+}
+
+.chat-compose__send {
+  flex: 0 0 auto;
+}
+
+.chat-compose__send:disabled {
+  opacity: 0.35;
+}

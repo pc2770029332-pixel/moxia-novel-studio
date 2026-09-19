@@ -457,6 +457,11 @@ export async function setMeta<T>(key: string, value: T): Promise<void> {
   await idb.putOne<MetaRecord<T>>('meta', { key, value })
 }
 
+/** 删掉一条 meta。用于「策划」会话这类一次性的草稿（建完书就该清掉） */
+export async function deleteMeta(key: string): Promise<void> {
+  await idb.delOne('meta', key)
+}
+
 export async function loadSettings(): Promise<AppSettings> {
   const saved = await getMeta<Partial<AppSettings>>('settings', {})
   return { ...DEFAULT_SETTINGS, ...saved }

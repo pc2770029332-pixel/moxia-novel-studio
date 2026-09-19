@@ -27,6 +27,12 @@ import {
   volumePlanBlock,
 } from '../src/lib/prompts'
 import {
+  buildDistillMessages,
+  buildIdeateMessages,
+  DISTILL_FAILED,
+  parseBriefDraft,
+} from '../src/lib/ideatePrompt'
+import {
   judgeDetail,
   judgeDraft,
   judgeMemory,
@@ -823,6 +829,111 @@ expect('记忆卡缺段原因要能直接给领导看', judgeMemory('## 本章�
 
 /* 严重不足的线必须比「兜底」的线松，否则一路跑会卡在反复重写上 */
 expect('安全阀的线（六成）比字数兜底的线（九成）松', 0.6 < 0.9)
+
+/* ============================================================
+   策划：聊想法 → 提炼成任务书（v0.4.0）
+   ============================================================ */
+
+console.log('\n【策划：聊天提示词】')
+
+const chatHistory = [
+  { role: 'user' as const, content: '我想写个悬疑，警察查了十年的案子。' },
+  { role: 'assistant' as const, content: '明白，十年悬案。想从哪边切入？' },
+]
+const chatMessages = buildIdeateMessages(chatHistory)
+expect('聊天提示第一条是 system', chatMessages[0].role === 'system')
+expect('聊天提示要求一次只问一个问题', chatMessages[0].content.includes('一次只问一个问题'))
+expect('聊天提示限制回复长度', chatMessages[0].content.includes('不超过 3 句话'))
+expect('聊天提示禁止输出 JSON', chatMessages[0].content.includes('不输出 JSON'))
+expect('聊天历史原样带上', chatMessages.length === 3 && chatMessages[2].content.includes('十年悬案'))
+expect('聊天提示不会重复塞 system', chatMessages.filter((m) => m.role === 'system').length === 1)
+
+console.log('\n【策划：提炼提示词】')
+
+const distillMessages = buildDistillMessages(chatHistory)
+expect('提炼提示把对话原文带上了', distillMessages[1].content.includes('我想写个悬疑'))
+expect('提炼提示标出了谁在说话', distillMessages[1].content.includes('作者：'))
+expect('提炼提示要求「没说过的替他定」', distillMessages[0].content.includes('你替他合理定一个'))
+expect('提炼提示要求篇幅三个数自洽', distillMessages[0].content.includes('必须自洽'))
+
+console.log('\n【策划：解析提炼结果】')
+
+const goodJson = JSON.stringify({
+  titles: ['十年', '旧案', '第十年'],
+  genre: '悬疑',
+  logline: '一个警察追查十年前悬案，线索一直来自凶手本人。',
+  audience: '喜欢硬核推理的读者',
+  style: '冷峻、克制',
+  theme: '执念会让人变成自己追捕的东西',
+  extra: '不要写感情线',
+  reference: '节奏类似《长夜难明》',
+  totalWords: 240000,
+  totalChapters: 120,
+  wordsPerChapter: 2000,
+})
+
+const draft = parseBriefDraft(goodJson)
+expect('标准 JSON 能解析出来', draft !== null)
+expect('书名候选读到了', (draft?.titles.length ?? 0) === 3 && draft?.titles[0] === '十年')
+expect('类型读到了', draft?.brief.genre === '悬疑')
+expect('一句话故事读到了', (draft?.brief.logline ?? '').includes('十年前悬案'))
+expect('篇幅三个数读到了', draft?.brief.totalWords === 240000 && draft?.brief.totalChapters === 120)
+
+expect('包在代码块里也能解析', parseBriefDraft('```json\n' + goodJson + '\n```') !== null)
+expect('JSON 前后有废话也能解析', parseBriefDraft('好的，这是整理结果：\n' + goodJson + '\n希望有帮助！') !== null)
+
+const loose = parseBriefDraft(
+  JSON.stringify({
+    genre: '都市',
+    logline: '一个送快递的年轻人改变了别人的命运',
+    totalWords: '24 万字',
+    totalChapters: '120 章',
+    wordsPerChapter: '2000字',
+  })
+)
+expect('「24 万字」认得出是 240000', loose?.brief.totalWords === 240000)
+expect('「120 章」认得出是 120', loose?.brief.totalChapters === 120)
+expect('「2000字」认得出是 2000', loose?.brief.wordsPerChapter === 2000)
+
+const sparse = parseBriefDraft(JSON.stringify({ genre: '科幻', logline: '一个人造了台机器' }))
+expect('少字段的用默认值兜住', sparse !== null && sparse.brief.totalChapters === 100)
+expect('没说的字段是空串而不是 undefined', sparse?.brief.audience === '')
+
+const wild = parseBriefDraft(
+  JSON.stringify({ genre: '玄幻', logline: '一个少年', totalWords: 999999999, totalChapters: 99999 })
+)
+expect(
+  '离谱的篇幅被夹回合理区间',
+  wild !== null && wild.brief.totalWords <= 10000000 && wild.brief.totalChapters <= 3000
+)
+
+const off = parseBriefDraft(
+  JSON.stringify({ genre: '都市', logline: '一个人', totalWords: 240000, totalChapters: 120, wordsPerChapter: 900 })
+)
+expect('每章字数跟总字数对不上时按总字数反推', off?.brief.wordsPerChapter === 2000)
+
+const deduped = parseBriefDraft(
+  JSON.stringify({
+    genre: '都市',
+    logline: '一个人',
+    titles: ['《长夜行舟》', '长夜行舟', '   ', '舟行长夜', '第四个不该出现'],
+  })
+)
+expect(
+  '书名去书名号、去重、最多三个',
+  JSON.stringify(deduped?.titles) === JSON.stringify(['长夜行舟', '舟行长夜', '第四个不该出现'])
+)
+
+const titleText = parseBriefDraft(
+  JSON.stringify({ genre: '都市', logline: '一个人', titles: '1. 长夜行舟\n2. 舟行长夜' })
+)
+expect('书名给成一整段也能拆开', (titleText?.titles.length ?? 0) === 2)
+
+expect('什么都没听进去就返回 null', parseBriefDraft(JSON.stringify({ totalWords: 200000 })) === null)
+expect('根本不是 JSON 就返回 null', parseBriefDraft('我觉得这个想法挺好的，你加油。') === null)
+expect('空串返回 null', parseBriefDraft('') === null)
+expect('JSON 数组不算数（要的是对象）', parseBriefDraft('[1,2,3]') === null)
+expect('提炼失败的话要能直接给领导看', DISTILL_FAILED.includes('聊天记录都还在'))
 
 console.log(bad === 0 ? '\n全部通过' : `\n有 ${bad} 处不对`)
 process.exit(bad === 0 ? 0 : 1)

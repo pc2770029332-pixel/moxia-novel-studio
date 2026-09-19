@@ -3,7 +3,13 @@ import type { StageKey } from './types'
 
 export type Route =
   | { name: 'shelf' }
-  | { name: 'new' }
+  /**
+   * 新建作品。
+   *
+   * 默认进「策划」聊天页（`#/new`）；`manual: true` 是原来那张填空表单
+   * （`#/new/manual`），留给「我就想自己填」和 AI 没配好时的退路。
+   */
+  | { name: 'new'; manual?: boolean }
   | { name: 'book'; bookId: string }
   | { name: 'brief'; bookId: string }
   | { name: 'stage'; bookId: string; stage: StageKey }
@@ -26,7 +32,7 @@ export function routeToPath(route: Route): string {
     case 'shelf':
       return '#/shelf'
     case 'new':
-      return '#/new'
+      return route.manual ? '#/new/manual' : '#/new'
     case 'settings':
       return '#/settings'
     case 'book':
@@ -52,7 +58,7 @@ export function parseHash(hash: string): Route {
     case 'settings':
       return { name: 'settings' }
     case 'new':
-      return { name: 'new' }
+      return { name: 'new', manual: parts[1] === 'manual' }
     case 'book':
       return parts[1] ? { name: 'book', bookId: parts[1] } : { name: 'shelf' }
     case 'brief':

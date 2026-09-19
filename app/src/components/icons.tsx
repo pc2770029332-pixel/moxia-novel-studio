@@ -157,3 +157,11 @@ export const IconSpark = (props: IconProps) => (
     <path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z" />
   </Base>
 )
+
+/** 发送（聊天用） */
+export const IconSend = (props: IconProps) => (
+  <Base {...props}>
+    <path d="M20 4L3.6 10.7l6.5 2.7 2.7 6.5z" />
+    <path d="M10.1 13.4L20 4" />
+  </Base>
+)

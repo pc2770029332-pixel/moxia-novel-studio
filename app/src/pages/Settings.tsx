@@ -294,7 +294,7 @@ export function Settings() {
         <div className="list">
           <div className="row" style={{ display: 'block' }}>
             <div className="row__hint">
-              上面那套（网关 / 密钥 / 模型）六个环节共用。哪一环想用别的，就点开它单独填；
+              上面那套（网关 / 密钥 / 模型）所有角色共用。哪个角色想用别的，就点开它单独填；
               <b>留空的项一律用上面那套</b>，所以不点开它，连通性跟以前一模一样。
             </div>
           </div>

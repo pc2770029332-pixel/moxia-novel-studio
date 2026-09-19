@@ -2,8 +2,9 @@
 
 一个装在安卓手机上、像 App 一样使用的小说创作工作台。稿子存在手机本地，断网也能写。
 
-> 当前状态：**第二版六步全部完成 —— 六环全通，而且能「一路跑到底」了；第二版到此收工**
-> 最新存档：`v0.3.16-background-20260917`（安卓 App 版 + **切到别的应用/锁屏也继续跑**；APK 在桌面上）
+> 当前状态：**第二版六步全部完成 —— 六环全通，能「一路跑到底」，新建作品改成跟 AI 聊几句**
+> 最新存档：`v0.4.0-ideate-20260919`（**「策划」聊天页**：说一段想法 → AI 提炼成任务书 → 你改 → 开工）
+> 上一个存档：`v0.3.16-background-20260917`（安卓 App 版 + 切到别的应用/锁屏也继续跑）
 
 ---
 
@@ -62,6 +63,7 @@
 
 | 环节 | 拿到的上下文 |
 |---|---|
+| 策划（新建作品） | 整段聊天记录。两条提示词分开：一条只管聊，一条只管把对话压成任务书 JSON |
 | 全书大纲 | 创作任务书 + 手填的人物卡 / 世界观卡 |
 | 章节细纲 | 创作任务书 + **人物卡 / 世界观卡** + 全书大纲 + **当前本卷规划** + 前 6 章细纲 |
 | 主笔创作 | **九层配方**：角色设定 + 全书大纲 + 本卷规划 + 人物档案 + 前情提要 + 上一章结尾 + 未回收伏笔 + 本章细纲 + 写作要求（`DRAFT_LAYERS`，提示词与验收共用这一份） |
@@ -117,9 +119,10 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
 /usr/local/bin/npm run typecheck        # 类型检查
 /usr/local/bin/npm run verify           # 手机视口自动验收（见下）
 /usr/local/bin/npm run verify:ai        # AI 底座验收（注入假网关，不花额度）
+/usr/local/bin/npm run verify:ideate    # 「策划」聊天页验收（聊 → 提炼 → 建书，不花额度）
 /usr/local/bin/npm run verify:stage     # AI 环节验收（六环 + 一路跑真跑一遍，不花额度）
 /usr/local/bin/npm run verify:live      # 线上冒烟：直接打开线上真地址验一遍（发布后跑）
-/usr/local/bin/npm run test:prompts     # 提示词与安全阀单测（166 条，0.05 秒，不用起浏览器）
+/usr/local/bin/npm run test:prompts     # 提示词与安全阀单测（197 条，0.05 秒，不用起浏览器）
 /usr/local/bin/npm run test:native      # 原生开关单测（屏幕常亮 + 后台服务，38 条，0.3 秒，不用手机）
 ```
 
@@ -186,6 +189,8 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
     │   │   ├── prompts.ts         # 提示词装配 + AI 输出解析（大纲 / 细纲九层 / 润色七层 / 记忆卡）
     │   │   ├── scheduler.ts       # 调度器：下一步干什么 + 五个安全阀判定
     │   │   ├── autoRun.ts         # 一路跑的总控状态（跑几步、轮到谁、停在哪儿等审核）
+    │   │   ├── ideate.ts          # 「策划」会话：聊天记录、提炼、草稿暂存（★ 不进 jobs 表）
+    │   │   ├── ideatePrompt.ts    # 「策划」的提示词 + 提炼结果的容错解析
     │   │   ├── keepAwake.ts       # 干活时不让手机息屏（App 里才生效，网页版空操作）
     │   │   ├── foregroundService.ts # 后台继续跑：前台服务 + 常驻通知（App 里才生效）
     │   │   ├── nativeHolder.ts    # 「有人用就开、最后一个放手才关」的记账（两个原生开关共用）
@@ -199,7 +204,7 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
     │       │   ├── PolishRunner.tsx     # 润色归档（★ 正文的唯一入口）
     │       │   ├── MemoryRunner.tsx     # 连续性记忆（滚动压缩）
     │       │   └── useAutoPilot.ts     # 一路跑的接力棒：轮到我就跑，跑完交给下一环
-    │       └── ...                # 书架 / 立项任务书 / 书详情(流水线) / 写作 / 设定 / 设置
+    │       └── ...                # 书架 / 策划聊天页(Ideate) / 立项任务书 / 书详情 / 写作 / 设定 / 设置
     └── tools/
         ├── make_icons.py          # 生成主屏图标（纯标准库）
         ├── make_android_icons.py  # 生成安卓图标 15 个 + 启动图 22 张（纯标准库）
@@ -207,6 +212,7 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
         ├── probe_native.ts        # 原生开关单测（造假的安卓桥，含「换页不许误关」「快开快关不打架」）
         ├── verify_mobile.mjs      # 手机视口自动验收
         ├── verify_ai.mjs          # AI 底座验收（注入假网关，不碰真实接口）
+        ├── verify_ideate.mjs      # 「策划」聊天页验收（聊 → 提炼 → 改 → 建书落库）
         ├── verify_live.mjs        # 线上冒烟（直接开线上真地址）
         └── verify_stage.mjs       # AI 环节验收（假网关跑完整条链路，含一路跑到底）
 ```

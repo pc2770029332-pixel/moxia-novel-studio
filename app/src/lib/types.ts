@@ -72,8 +72,21 @@ export const CARD_KIND_LABEL: Record<CardKind, string> = {
 
 /* ------------------------------------------------------------------ AI 创作 */
 
-/** 流水线上的六个 AI 角色，每个可以单独配一个模型 */
-export type AiRole = 'outline' | 'planner' | 'detailer' | 'writer' | 'polisher' | 'memory'
+/**
+ * 流水线上的 AI 角色，每个可以单独配一个模型。
+ *
+ * ⚠️ `ideator`（策划）**不在六环里**：它不进 `jobs` 表、不产生作业、也不参与调度。
+ * 它只在「新建作品」时跟领导聊几句，把想法提炼成创作任务书（见 `lib/ideate.ts`）。
+ * 所以 `ROLE_OF_JOB_KIND` 里**没有**它——那是六个环节的换算表，别往里加。
+ */
+export type AiRole =
+  | 'ideator'
+  | 'outline'
+  | 'planner'
+  | 'detailer'
+  | 'writer'
+  | 'polisher'
+  | 'memory'
 
 export interface AiRoleInfo {
   key: AiRole
@@ -85,6 +98,12 @@ export interface AiRoleInfo {
 }
 
 export const AI_ROLES: AiRoleInfo[] = [
+  {
+    key: 'ideator',
+    label: '策划',
+    duty: '跟你聊几句，把想法变成创作任务书',
+    hint: '建议用对话自然的模型；只在新建作品时聊一轮，很省',
+  },
   {
     key: 'outline',
     label: '大纲师',
@@ -153,6 +172,7 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
   apiKey: '',
   defaultModel: '',
   roleModels: {
+    ideator: '',
     outline: '',
     planner: '',
     detailer: '',
@@ -161,6 +181,7 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
     memory: '',
   },
   roleBaseUrls: {
+    ideator: '',
     outline: '',
     planner: '',
     detailer: '',
@@ -169,6 +190,7 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
     memory: '',
   },
   roleApiKeys: {
+    ideator: '',
     outline: '',
     planner: '',
     detailer: '',

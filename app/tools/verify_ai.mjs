@@ -180,7 +180,7 @@ const ui = await evalJs(`(() => {
     hasGateway: labels.includes('网关地址'),
     hasKey: labels.includes('密钥'),
     hasDefaultModel: labels.includes('默认模型'),
-    roleCount: ['大纲师','规划师','细纲师','主笔','润色师','记忆官'].filter((r) => text.includes(r)).length,
+    roleCount: ['策划','大纲师','规划师','细纲师','主笔','润色师','记忆官'].filter((r) => text.includes(r)).length,
     passwordFields: password.length,
     hasTestButton: text.includes('测试连接'),
     hasAdvanced: text.includes('AI 高级设置'),
@@ -190,7 +190,7 @@ const ui = await evalJs(`(() => {
 
 console.log('  AI 区块：', ui.hasAiSection)
 console.log('  网关/密钥/默认模型：', ui.hasGateway, ui.hasKey, ui.hasDefaultModel)
-console.log('  六个角色齐全：', ui.roleCount, '/ 6')
+console.log('  七个角色齐全：', ui.roleCount, '/ 7')
 console.log('  密钥框是密码型：', ui.passwordFields >= 1)
 console.log('  有测试连接按钮：', ui.hasTestButton)
 console.log('  有高级设置：', ui.hasAdvanced)
@@ -198,7 +198,7 @@ console.log('  横向溢出：', ui.overflow, 'px')
 
 if (!ui.hasAiSection) problems.push('设置页没有 AI 区块')
 if (!ui.hasGateway || !ui.hasKey || !ui.hasDefaultModel) problems.push('AI 三个必填项不齐')
-if (ui.roleCount !== 6) problems.push('六个角色的模型配置没配齐')
+if (ui.roleCount !== 7) problems.push('七个角色（含策划）的模型配置没配齐')
 if (ui.passwordFields < 1) problems.push('密钥输入框没有隐藏')
 if (!ui.hasTestButton) problems.push('没有测试连接按钮')
 if (ui.overflow > 0) problems.push('设置页横向溢出 ' + ui.overflow + 'px')
@@ -218,9 +218,9 @@ const probe = `
     baseUrl: 'https://mock.local/v1',
     apiKey: 'sk-test',
     defaultModel: 'mock-model',
-    roleModels: { outline:'', planner:'', detailer:'', writer:'', polisher:'', memory:'' },
-    roleBaseUrls: { outline:'', planner:'', detailer:'', writer:'', polisher:'', memory:'' },
-    roleApiKeys: { outline:'', planner:'', detailer:'', writer:'', polisher:'', memory:'' },
+    roleModels: { ideator:'', outline:'', planner:'', detailer:'', writer:'', polisher:'', memory:'' },
+    roleBaseUrls: { ideator:'', outline:'', planner:'', detailer:'', writer:'', polisher:'', memory:'' },
+    roleApiKeys: { ideator:'', outline:'', planner:'', detailer:'', writer:'', polisher:'', memory:'' },
     temperature: 0.8,
     maxTokens: 1000,
     timeout: 20,
@@ -400,7 +400,7 @@ const panel = await evalJs(`(() => {
     hasCollapsedOthers: document.querySelectorAll('.more-toggle').length,
   }
 })()`)
-console.log('  六个环节都有折叠行：', panel.hasCollapsedOthers, '/ 6')
+console.log('  七个角色都有折叠行：', panel.hasCollapsedOthers, '/ 7')
 console.log('  主笔那一行摊开了：', panel.expanded)
 console.log('  三个框 + 测这一环：', panel.hasModel, panel.hasBaseUrl, panel.hasApiKey, panel.hasTest)
 console.log(
@@ -410,7 +410,7 @@ console.log(
   JSON.stringify(panel.apiKeyPlaceholder)
 )
 if (!panel.hasToggle) problems.push('设置页找不到「主笔」那一行的折叠开关')
-if (panel.hasCollapsedOthers !== 6) problems.push('「各环节单独设置」不是六个环节')
+if (panel.hasCollapsedOthers !== 7) problems.push('「各角色单独设置」不是七个角色')
 if (!panel.expanded) problems.push('点「主笔」之后单独设置面板没摊开')
 if (!panel.hasModel || !panel.hasBaseUrl || !panel.hasApiKey)
   problems.push('单独设置里缺 模型 / 网关 / 密钥 输入框')

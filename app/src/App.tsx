@@ -5,6 +5,7 @@ import { Bible } from './pages/Bible'
 import { Settings } from './pages/Settings'
 import { BookHome } from './pages/BookHome'
 import { BriefEditor } from './pages/BriefEditor'
+import { Ideate } from './pages/Ideate'
 import { StageRunner } from './pages/StageRunner'
 import { useRoute } from './lib/router'
 import { applySettingsToDocument, initSettings, useSettings } from './lib/settings'
@@ -58,7 +59,8 @@ export default function App() {
   return (
     <>
       {route.name === 'shelf' ? <Shelf /> : null}
-      {route.name === 'new' ? <BriefEditor /> : null}
+      {/* 新建作品默认走「策划」聊天页；`#/new/manual` 是原来那张填空表单 */}
+      {route.name === 'new' ? (route.manual ? <BriefEditor /> : <Ideate />) : null}
       {route.name === 'brief' ? <BriefEditor bookId={route.bookId} /> : null}
       {route.name === 'book' ? <BookHome bookId={route.bookId} /> : null}
       {route.name === 'stage' ? <StageRunner bookId={route.bookId} stage={route.stage} /> : null}

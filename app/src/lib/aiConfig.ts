@@ -12,7 +12,7 @@ import { DEFAULT_AI_CONFIG, type AiConfig, type AiRole } from './types'
 const META_KEY = 'ai-config'
 
 let current: AiConfig = DEFAULT_AI_CONFIG
-let started = false
+let pending: Promise<void> | null = null
 const listeners = new Set<() => void>()
 
 function emit(): void {
@@ -30,9 +30,20 @@ function snapshot(): AiConfig {
   return current
 }
 
-export async function initAiConfig(): Promise<void> {
-  if (started) return
-  started = true
+/**
+ * 读一次配置。
+ *
+ * ⚠️ **可以重复调用，而且重复调用会等第一次读完再返回。**
+ * 以前用 `if (started) return` 挡重复调用，结果是第二个调用方立刻拿到
+ * 「还没读出来」的空配置，据此判断「领导没配 AI」，界面就会误报。
+ * （「策划」页要在挂载时判断配没配，正好踩到这个。）
+ */
+export function initAiConfig(): Promise<void> {
+  if (!pending) pending = load()
+  return pending
+}
+
+async function load(): Promise<void> {
   try {
     const saved = await getMeta<Partial<AiConfig>>(META_KEY, {})
     /* ⚠️ 三个 Record 都要跟默认值合并：手机上存的旧配置里没有新增的字段，

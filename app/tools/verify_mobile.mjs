@@ -254,10 +254,29 @@ console.log('【1】书架空态（浅色）')
 await check('书架-空')
 await shot('01-shelf-empty')
 
-console.log('【2】新建作品（创作任务书）')
+console.log('【2】新建作品：默认进「策划」聊天页')
 await evalJs(`document.querySelector('.fab').click(); true`)
 await sleep(1000)
 console.log('  当前路由', await evalJs('location.hash'))
+const ideateUi = JSON.parse(
+  await evalJs(`JSON.stringify({
+    hash: location.hash,
+    compose: !!document.querySelector('.chat-compose__input'),
+    starters: document.querySelectorAll('.starter').length,
+    manual: (document.querySelector('.textbtn') || {}).textContent || '',
+  })`)
+)
+console.log('  聊天页：', JSON.stringify(ideateUi))
+if (ideateUi.hash !== '#/new') problems.push('点「新建作品」没有进聊天页')
+if (!ideateUi.compose) problems.push('聊天页没有输入框')
+if (ideateUi.starters !== 3) problems.push('聊天页起头示例不是 3 条')
+if (ideateUi.manual !== '自己填') problems.push('聊天页缺少「自己填」的退路')
+await check('策划聊天页')
+await shot('02-new-ideate')
+
+console.log('【2】新建作品（自己填：创作任务书）')
+await evalJs(`location.hash = '#/new/manual'; true`)
+await sleep(900)
 await check('立项表单')
 await shot('02-new-book-form')
 
@@ -742,14 +761,14 @@ const aiUi = await evalJs(`(() => {
     gateway: labels.includes('网关地址'),
     key: labels.includes('密钥') && passwords.length >= 1,
     model: labels.includes('默认模型'),
-    roles: ['大纲师', '规划师', '细纲师', '主笔', '润色师', '记忆官'].filter((r) => text.includes(r)).length,
+    roles: ['策划', '大纲师', '规划师', '细纲师', '主笔', '润色师', '记忆官'].filter((r) => text.includes(r)).length,
     test: text.includes('测试连接'),
     advanced: text.includes('AI 高级设置'),
   }
 })()`)
 console.log('  AI 配置界面：', JSON.stringify(aiUi))
 if (!aiUi.gateway || !aiUi.key || !aiUi.model) problems.push('设置页缺少 AI 配置项')
-if (aiUi.roles !== 6) problems.push('六个角色的模型配置不齐')
+if (aiUi.roles !== 7) problems.push('七个角色（含策划）的模型配置不齐')
 if (!aiUi.test) problems.push('缺少「测试连接」按钮')
 if (!aiUi.advanced) problems.push('缺少 AI 高级设置')
 
@@ -961,7 +980,7 @@ if (darkHome.card[0] > 80) problems.push(`深色下流水线卡片不够深（rg
 await check('书详情-深色')
 await shot('14-book-home-dark')
 
-await evalJs(`location.hash = '#/new'; true`)
+await evalJs(`location.hash = '#/new/manual'; true`)
 await waitFor('.chip')
 const darkBrief = JSON.parse(
   await evalJs(`(() => {
