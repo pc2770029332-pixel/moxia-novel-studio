@@ -237,11 +237,15 @@ https://dafbeb541bf14a6b88747d0de6be71ec.sg.agentos-app.run
 
 ### 安卓 App（APK）—— 装在手机上的那一版
 
-**桌面上的 `墨匣-0.3.16-安卓版.apk`**，微信「文件传输助手」发到手机 → 点开安装。
+**桌面上的 `墨匣-0.4.1-安卓版.apk`**，微信「文件传输助手」发到手机 → 点开安装。
 
 ⚠️ **网页版和 App 版的稿子是两个地方**（各自存在打开它的那个容器里）。
-搬家：**在网页版里导出备份 → 在 App 版里导入备份**。
-（App 里的「导出」目前点不动，安卓套壳不认网页那种下载方式；**导出请在网页版做**。）
+搬家：**在一边导出备份 → 在另一边导入备份**（两边都能导出、都能导入）。
+
+- **App 里点导出会弹手机的系统分享面板**（v0.4.1 起）：可以「保存到文件」，
+  也可以直接发微信 / QQ / 邮件。**顺便把「把稿子发给编辑」也解决了。**
+- 以前 App 里点导出**没反应**，因为安卓套壳不认网页那种下载方式（`blob:`，且不报错）。
+  现在统一走 `app/src/lib/nativeSave.ts`：App 里写缓存目录 + 弹分享面板，网页版回落下载。
 
 **套壳是 Capacitor 8.5**，工程在仓库根目录（`android/` + `capacitor.config.json`）：
 
@@ -268,14 +272,19 @@ cd app && /usr/local/bin/npm run pack && cd ..
    （`gradlew --version` 能跑**不代表**能编译：它只打印版本号。）
 3. **版本号要手动同步两处**：`app/package.json` 的 `version`（网页版显示的那个，
    由 `vite.config.ts` 注入）和 `android/app/build.gradle` 的 `versionCode` / `versionName`。
-   换算：`0.3.15 → 315`（主×10000 + 次×100 + 修订）。
+   换算：`0.4.1 → 401`（主×10000 + 次×100 + 修订）。
 4. **图标和启动图是脚本生成的**，别手改 png：`app/tools/make_android_icons.py`
    （15 个图标 + 22 张启动图）。⚠️ 启动图的资源目录名限定符顺序是
    **方向 → night → 密度**（`drawable-port-night-hdpi`），**写反了不报错，只默默忽略**，
    然后一直用兜底图。
 5. **Capacitor 的 WebView 没有 `DownloadListener`、不处理 `blob:`** →
-   网页那种 `<a download>` + Blob 的导出在 App 里**静默失败**（所以搬家要在网页版做）。
-   `onShowFileChooser`（选文件）是有的，所以「导入备份」能用。
+   网页那种 `<a download>` + Blob 的导出在 App 里**静默失败**（不报错、就是没反应）。
+   **v0.4.1 已修**：导出统一走 `app/src/lib/nativeSave.ts`——
+   `Filesystem.writeFile({ directory:'CACHE', encoding:'utf8' })` 写进应用缓存
+   （**不需要任何存储权限**）→ `Share.share()` 弹系统分享面板。
+   ⚠️ 两个易错点：**`encoding` 不传会按 base64 写、直接报错**；
+   **别在别处直接用 `downloadFile()`**。
+   `onShowFileChooser`（选文件）是有的，所以「导入备份」在 App 里也能用。
 6. **「切到别的应用也继续跑」靠前台服务，不靠屏幕常亮**（v0.3.16）。
    三样缺一不可，改动时别漏：
    - `AndroidManifest.xml` 里 `<service ... android:foregroundServiceType="dataSync">`
