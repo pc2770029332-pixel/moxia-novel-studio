@@ -1,6 +1,6 @@
 {
   "name": "moxia-android",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "墨匣的安卓壳（Capacitor）。webDir 指向 site/ —— 跟线上发布用的是同一份产物，改完代码跑 npm run pack 两边一起更新。",
   "scripts": {
@@ -13,6 +13,8 @@
     "@capacitor-community/keep-awake": "8.0.1",
     "@capacitor/android": "^8.5.1",
     "@capacitor/core": "^8.5.1",
+    "@capacitor/filesystem": "^8.1.3",
+    "@capacitor/share": "^8.0.2",
     "@capawesome-team/capacitor-android-foreground-service": "8.1.0"
   },
   "devDependencies": {

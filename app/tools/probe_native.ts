@@ -12,6 +12,8 @@
  *   4. 状态没变不重复下发（一路跑会频繁重渲染）。
  *   5. 前台服务：串行排队（「刚要开」和「马上要关」不许打架）、
  *      通知文案跟着进度更新、通知权限只问一次。
+ *   6. **导出文件**：App 里不能再走 `blob:`（Capacitor 不认，静默失败），
+ *      必须写进缓存目录 + 弹系统分享面板；网页版照旧走浏览器下载。
  *
  * 跑法：`npm run test:native`
  */
@@ -22,6 +24,7 @@ import {
 } from '../src/lib/foregroundService'
 import { __resetKeepAwakeForTest, holdKeepAwake, isKeptAwake } from '../src/lib/keepAwake'
 import { isNativeApp, nativePlugin } from '../src/lib/nativeBridge'
+import { __setSaveRuntimeForTest, SAVE_HINT, saveToUser } from '../src/lib/nativeSave'
 
 let bad = 0
 
@@ -353,6 +356,126 @@ expect(
 keep()
 await settle()
 expect('最后一个放掉才关', serviceRunning === false, methods())
+
+/* ============================================================
+   导出文件：App 里不能再走 blob:（v0.4.1）
+   ------------------------------------------------------------
+   领导在 App 里点「导出整库备份」没反应、也不报错——因为 Capacitor 的 WebView
+   不处理 `blob:` URL，`<a download>` 那一下被静默吞掉了。
+   现在改成「写进应用缓存目录 + 弹系统分享面板」，这里把参数和失败路径钉死。
+   ============================================================ */
+
+console.log('\n【导出文件：App 弹分享面板，网页版走下载】')
+
+interface SavedWrite {
+  path: string
+  data: string
+  directory: string
+  encoding: string
+  recursive?: boolean
+}
+interface SharedArgs {
+  title?: string
+  files?: string[]
+  dialogTitle?: string
+}
+interface SavedDownload {
+  filename: string
+  content: string
+  mime: string
+}
+
+let writes: SavedWrite[] = []
+let shares: SharedArgs[] = []
+let downloads: SavedDownload[] = []
+let writeShouldFail = false
+let shareShouldFail = false
+
+const fakeFilesystem = {
+  writeFile: async (options: SavedWrite) => {
+    if (writeShouldFail) throw new Error('OS-PLUG-FILE-0013')
+    writes.push(options)
+    return { uri: `file:///data/user/0/com.pengzhi.moxia/cache/${options.path}` }
+  },
+}
+const fakeShare = {
+  share: async (options: SharedArgs) => {
+    if (shareShouldFail) throw new Error('分享面板打不开')
+    shares.push(options)
+  },
+}
+const recordDownload = (filename: string, content: string, mime: string): void => {
+  downloads.push({ filename, content, mime })
+}
+
+const resetSave = (): void => {
+  writes = []
+  shares = []
+  downloads = []
+  writeShouldFail = false
+  shareShouldFail = false
+}
+
+const BACKUP = {
+  filename: '墨匣备份-20260919.json',
+  content: '{"app":"moxia"}',
+  mime: 'application/json',
+  dialogTitle: '导出整库备份',
+}
+
+/* --- App 版：写缓存 + 弹分享面板 --- */
+__setSaveRuntimeForTest({ filesystem: fakeFilesystem, share: fakeShare, download: recordDownload })
+resetSave()
+
+const howNative = await saveToUser(BACKUP)
+expect('App 版走的是分享面板', howNative === 'share', howNative)
+expect('文件写进缓存目录（不需要存储权限）', writes.length === 1 && writes[0].directory === 'CACHE')
+expect('用 utf8 写文本（不写 encoding 会被当成 base64）', writes[0]?.encoding === 'utf8')
+expect('文件名原样传过去（含中文）', writes[0]?.path === '墨匣备份-20260919.json', writes[0]?.path)
+expect('内容原样写进去', writes[0]?.data === '{"app":"moxia"}')
+expect('允许自动建目录', writes[0]?.recursive === true)
+expect(
+  '分享的是刚写出来的那个 uri',
+  shares.length === 1 && (shares[0].files ?? [])[0]?.endsWith('墨匣备份-20260919.json') === true,
+  JSON.stringify(shares)
+)
+expect('分享面板带上了标题', shares[0]?.dialogTitle === '导出整库备份')
+expect('App 版不许再去碰浏览器下载', downloads.length === 0)
+
+/* --- 网页版：照旧走浏览器下载 --- */
+__setSaveRuntimeForTest({ filesystem: null, share: null, download: recordDownload })
+resetSave()
+
+const howWeb = await saveToUser(BACKUP)
+expect('网页版走浏览器下载', howWeb === 'download', howWeb)
+expect('下载参数对', downloads[0]?.filename === BACKUP.filename && downloads[0]?.mime === 'application/json')
+expect('网页版一个原生调用都不发', writes.length === 0 && shares.length === 0)
+
+/* --- 失败要抛出去，不许静默吞掉（当初就是静默失败才难查） --- */
+__setSaveRuntimeForTest({ filesystem: fakeFilesystem, share: fakeShare, download: recordDownload })
+resetSave()
+writeShouldFail = true
+let saveThrew = false
+try {
+  await saveToUser(BACKUP)
+} catch {
+  saveThrew = true
+}
+expect('写文件失败要抛出去（不能静默吞掉）', saveThrew)
+expect('写失败时不该去弹分享面板', shares.length === 0)
+
+resetSave()
+shareShouldFail = true
+saveThrew = false
+try {
+  await saveToUser(BACKUP)
+} catch {
+  saveThrew = true
+}
+expect('分享失败也要抛出去', saveThrew)
+
+expect('两种路子都有给用户看的提示', Boolean(SAVE_HINT.share) && Boolean(SAVE_HINT.download))
+__setSaveRuntimeForTest(null)
 
 /* ============================================================ 收尾 */
 

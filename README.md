@@ -3,8 +3,8 @@
 一个装在安卓手机上、像 App 一样使用的小说创作工作台。稿子存在手机本地，断网也能写。
 
 > 当前状态：**第二版六步全部完成 —— 六环全通，能「一路跑到底」，新建作品改成跟 AI 聊几句**
-> 最新存档：`v0.4.0-ideate-20260919`（**「策划」聊天页**：说一段想法 → AI 提炼成任务书 → 你改 → 开工）
-> 上一个存档：`v0.3.16-background-20260917`（安卓 App 版 + 切到别的应用/锁屏也继续跑）
+> 最新存档：`v0.4.1-export-20260919`（**修好导出**：App 里点导出会弹系统分享面板，能存文件也能直接发微信）
+> 上一个存档：`v0.4.0-ideate-20260919`（「策划」聊天页：说一段想法 → AI 提炼成任务书 → 你改 → 开工）
 
 ---
 
@@ -123,7 +123,7 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
 /usr/local/bin/npm run verify:stage     # AI 环节验收（六环 + 一路跑真跑一遍，不花额度）
 /usr/local/bin/npm run verify:live      # 线上冒烟：直接打开线上真地址验一遍（发布后跑）
 /usr/local/bin/npm run test:prompts     # 提示词与安全阀单测（197 条，0.05 秒，不用起浏览器）
-/usr/local/bin/npm run test:native      # 原生开关单测（屏幕常亮 + 后台服务，38 条，0.3 秒，不用手机）
+/usr/local/bin/npm run test:native      # 原生开关单测（屏幕常亮 + 后台服务 + 导出文件，54 条，0.3 秒，不用手机）
 ```
 
 ### 自动验收（改完代码一定要跑）
@@ -195,6 +195,7 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
     │   │   ├── foregroundService.ts # 后台继续跑：前台服务 + 常驻通知（App 里才生效）
     │   │   ├── nativeHolder.ts    # 「有人用就开、最后一个放手才关」的记账（两个原生开关共用）
     │   │   ├── nativeBridge.ts    # 拿原生插件的唯一入口（不 import 插件包，网页版自动 no-op）
+    │   │   ├── nativeSave.ts      # 「把文件交给用户」的唯一落点（App 弹分享面板 / 网页版下载）
     │   │   └── toast.ts
     │   └── pages/
     │       ├── stages/            # 五个 AI 环节各一个文件 + shared.tsx（公共零件）

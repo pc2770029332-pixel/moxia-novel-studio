@@ -1,7 +1,7 @@
+import { saveToUser, SAVE_HINT } from './nativeSave'
 import { exportBackup, getBook, listChapters, listVolumes } from './store'
 import {
   buildOutline,
-  downloadFile,
   errorMessage,
   makeMarkdown,
   makePlainText,
@@ -19,13 +19,24 @@ export async function exportBook(bookId: string, mode: ExportMode): Promise<stri
   const groups = buildOutline(volumes, chapters)
   const base = `${safeFilename(book.title)}-${todayStamp()}`
 
+  /* ★ 不直接 downloadFile：App 里 blob: 不工作，会静默失败（见 nativeSave.ts） */
   if (mode === 'md') {
-    downloadFile(`${base}.md`, makeMarkdown(book, groups), 'text/markdown')
-    return '已生成 Markdown 文件'
+    const how = await saveToUser({
+      filename: `${base}.md`,
+      content: makeMarkdown(book, groups),
+      mime: 'text/markdown',
+      dialogTitle: '导出 Markdown',
+    })
+    return how === 'share' ? SAVE_HINT.share : '已生成 Markdown 文件'
   }
   if (mode === 'txt') {
-    downloadFile(`${base}.txt`, makePlainText(book, groups), 'text/plain')
-    return '已生成纯文本文件'
+    const how = await saveToUser({
+      filename: `${base}.txt`,
+      content: makePlainText(book, groups),
+      mime: 'text/plain',
+      dialogTitle: '导出纯文本',
+    })
+    return how === 'share' ? SAVE_HINT.share : '已生成纯文本文件'
   }
   await copyText(makePlainText(book, groups))
   return '全书已复制，可粘贴到别处'
@@ -51,10 +62,21 @@ export async function copyText(text: string): Promise<void> {
   document.body.removeChild(area)
 }
 
+/**
+ * 导出整库备份。
+ *
+ * ⚠️ **这是当初在 App 里点不动的那一个**（Capacitor 不认 `blob:`）。
+ * 现在 App 里会弹系统分享面板；网页版照旧下载。
+ */
 export async function downloadBackupFile(): Promise<string> {
   const json = await exportBackup()
-  downloadFile(`墨匣备份-${todayStamp()}.json`, json, 'application/json')
-  return '备份文件已生成，请妥善保存'
+  const how = await saveToUser({
+    filename: `墨匣备份-${todayStamp()}.json`,
+    content: json,
+    mime: 'application/json',
+    dialogTitle: '导出整库备份',
+  })
+  return how === 'share' ? SAVE_HINT.share : '备份文件已生成，请妥善保存'
 }
 
 export function pickBackupFile(): Promise<string> {
