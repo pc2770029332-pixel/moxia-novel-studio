@@ -202,6 +202,15 @@ await send('Emulation.setDeviceMetricsOverride', {
   deviceScaleFactor: 3,
   mobile: true,
 })
+/* ★ 主流程固定在浅色下跑。
+   两件事都要做：`prefers-color-scheme`（主题设的是「跟随系统」，这个决定明暗）
+   ＋「自动深色」开关（模拟安卓把浅色页面自己压暗）。本机系统是深色模式，
+   不显式钉住的话，截图和断言全都变成深色那一套。第【9】节再单独打开暗色。 */
+await send('Emulation.setEmulatedMedia', {
+  media: '',
+  features: [{ name: 'prefers-color-scheme', value: 'light' }],
+})
+await send('Emulation.setAutoDarkModeOverride', { enabled: false })
 
 const CHAT_REPLY = '明白，十年悬案。你想从警察的角度写，还是从凶手那边写？'
 const DISTILL_REPLY = JSON.stringify({
@@ -668,6 +677,10 @@ await evalJs(`(async () => {
   await store.deleteMeta('ideate-session')
   return true
 })()`)
+await send('Emulation.setEmulatedMedia', {
+  media: '',
+  features: [{ name: 'prefers-color-scheme', value: 'dark' }],
+})
 await send('Emulation.setAutoDarkModeOverride', { enabled: true })
 await send('Page.reload')
 await sleep(2800)
@@ -707,6 +720,10 @@ if (dark.inputBg[0] > 90) problems.push(`暗色下输入框不够深（rgb(${dar
 await check('策划-暗色')
 await shot('10-ideate-dark')
 
+await send('Emulation.setEmulatedMedia', {
+  media: '',
+  features: [{ name: 'prefers-color-scheme', value: 'light' }],
+})
 await send('Emulation.setAutoDarkModeOverride', { enabled: false })
 
 /* ============================================================ 结论 */
