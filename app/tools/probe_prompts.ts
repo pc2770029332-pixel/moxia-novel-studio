@@ -21,6 +21,7 @@ import {
   parseDraftOutput,
   parseMemoryOutput,
   POLISH_LAYERS,
+  requestBlock,
   sectionOf,
   shortOfTarget,
   tailOf,
@@ -781,6 +782,71 @@ const noFeedback: Array<[string, string]> = [
 for (const [name, text] of noFeedback) {
   expect(`${name}：没写意见就不该多一段`, !text.includes('【上一次哪里不行'), name)
 }
+
+/* ============================================================
+   润色前提要求（v0.5.0）
+   领导 2026-09-20：「我想在开始之前可以提出我的要求，按我的要求来润色，
+   不然我感觉不对的地方还是要提问题，这个有点麻烦。」
+   —— 这是**开跑前**先交代一句，跟上面「退回重写」那种跑完返工不是一回事。
+   ============================================================ */
+
+console.log('\n【润色：开始前提的要求】')
+
+const REQ = '对话多一点，少写心理描写'
+const D3 = '第 3 章 停车场\n\n他走进停车场，看见老周靠在车边。'
+
+expect('不写要求就没有那一段', requestBlock('') === '' && requestBlock(undefined) === '')
+expect('要求原文进去了', requestBlock(REQ).includes(REQ))
+expect(
+  '要写明「不能违反铁律」',
+  requestBlock(REQ).includes('不违反') && requestBlock(REQ).includes('不改剧情'),
+  requestBlock(REQ)
+)
+expect(
+  '要说清这条只管写法、不管故事',
+  requestBlock(REQ).includes('怎么写') && requestBlock(REQ).includes('结局'),
+  requestBlock(REQ)
+)
+
+const polishNoReq = userTextOf(
+  buildPolishMessages({ project: draftProject, cards, plans: draftPlans, chapterNo: 3, draft: D3 })
+)
+const polishWithReq = userTextOf(
+  buildPolishMessages({
+    project: draftProject,
+    cards,
+    plans: draftPlans,
+    chapterNo: 3,
+    draft: D3,
+    request: REQ,
+  })
+)
+expect('不写要求时，提示词里没多出那一段', !polishNoReq.includes('【作者对这一次润色的要求】'))
+expect(
+  '写了要求就进提示词',
+  polishWithReq.includes('【作者对这一次润色的要求】') && polishWithReq.includes(REQ)
+)
+
+const polishBoth = userTextOf(
+  buildPolishMessages({
+    project: draftProject,
+    cards,
+    plans: draftPlans,
+    chapterNo: 3,
+    draft: D3,
+    request: REQ,
+    feedback: FB,
+  })
+)
+expect('「要求」和「退回意见」能同时存在', polishBoth.includes(REQ) && polishBoth.includes(FB))
+expect(
+  '要求排在意见前面（要求是底色，意见是这一遍要改的）',
+  polishBoth.indexOf('【作者对这一次润色的要求】') < polishBoth.indexOf('【上一次哪里不行')
+)
+expect(
+  '别的环节不吃这条要求（只有润色有）',
+  !userTextOf(buildOutlineMessages(draftProject, cards)).includes('【作者对这一次润色的要求】')
+)
 
 /* ============================================================
    调度器与安全阀（v0.3.7）

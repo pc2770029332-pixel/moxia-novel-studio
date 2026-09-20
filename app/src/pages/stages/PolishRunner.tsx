@@ -6,7 +6,7 @@
  *
  * ★ 字数兜底（拍板第 4 条）：这一遍字数不够就**自动重写一次**，还是不够才标红交给领导。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ConfirmModal, TopBar } from '../../components/ui'
 import { IconBack, IconPlay, IconSpark, IconStop } from '../../components/icons'
 import * as store from '../../lib/store'
@@ -66,6 +66,11 @@ export function PolishRunner({ bookId }: { bookId: string }) {
   const [busy, setBusy] = useState(false)
   const [autoRetried, setAutoRetried] = useState(false)
   const [askOverwrite, setAskOverwrite] = useState(false)
+  /* ★ 「我的要求」（v0.5.0）：开跑**之前**先交代一句，省掉「跑完才发现不对、再返工」那一轮。
+     领导 2026-09-20 提的原话：「我想在开始之前可以提出我的要求，按我的要求来润色，
+     不然我感觉不对的地方还是要提问题，这个有点麻烦。」 */
+  const [request, setRequest] = useState('')
+  const requestTimerRef = useRef<number | null>(null)
 
   const model = modelForRole(ai, 'polisher')
   const outlineReach = reachOf(plans)
@@ -152,6 +157,49 @@ export function PolishRunner({ bookId }: { bookId: string }) {
     }
   }, [bookId, ready, chapterNo])
 
+  /* ------------------------------------------------------------ 「我的要求」 */
+
+  const requestKeyOf = (no: number) => `polish-request:${bookId}:${no}`
+
+  /* 进这一章就把上次写的要求读回来；本章还没写过，就继承上一章的（省得每章重打一遍） */
+  useEffect(() => {
+    if (!ready || chapterNo === 0) return
+    let alive = true
+    void (async () => {
+      const mine = await store.getMeta(requestKeyOf(chapterNo), '')
+      if (!alive) return
+      if (mine) {
+        setRequest(mine)
+        return
+      }
+      if (chapterNo > 1) {
+        const prev = await store.getMeta(requestKeyOf(chapterNo - 1), '')
+        if (alive && prev) setRequest(prev)
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [bookId, ready, chapterNo])
+
+  /* 改了就存（防抖 500 毫秒）。key 在当次渲染算好，免得防抖期间切了章、存到别人头上 */
+  const onRequestChange = (value: string) => {
+    setRequest(value)
+    const key = requestKeyOf(chapterNo)
+    if (requestTimerRef.current !== null) window.clearTimeout(requestTimerRef.current)
+    requestTimerRef.current = window.setTimeout(() => {
+      requestTimerRef.current = null
+      void store.setMeta(key, value)
+    }, 500)
+  }
+
+  useEffect(
+    () => () => {
+      if (requestTimerRef.current !== null) window.clearTimeout(requestTimerRef.current)
+    },
+    []
+  )
+
   const run = async (mode: 'fresh' | 'continue' | 'restart', fb = '') => {
     if (!project || !current || busy) return
     if (!currentDraft.trim()) {
@@ -166,7 +214,7 @@ export function PolishRunner({ bookId }: { bookId: string }) {
       toast('这一环还没指定模型，去设置里挑一个')
       return
     }
-    /* 现拼提示词：领导刚写完「退回重写」的意见，走 state 会慢一拍 */
+    /* 现拼提示词：领导刚写完「退回重写」的意见 / 刚改完「我的要求」，走 state 会慢一拍 */
     const built = buildPolishMessages({
       project,
       cards,
@@ -174,6 +222,7 @@ export function PolishRunner({ bookId }: { bookId: string }) {
       chapterNo,
       draft: currentDraft,
       feedback: fb,
+      request,
     })
     setBusy(true)
     setError('')
@@ -321,6 +370,8 @@ export function PolishRunner({ bookId }: { bookId: string }) {
   const tooShort = phase === 'review' && shortOfTarget(body, targetWords)
   const dirty = phase === 'idle' && Boolean(savedContent) && body.trim() !== savedContent.trim()
   const pendingCount = targets.filter((item) => !item.content.trim()).length
+  /* 「我的要求」只在「准备开跑」这一态露出来——正在跑、正在审稿时不用改它 */
+  const showRequest = phase === 'idle' && Boolean(current)
 
   return (
     <div className="app">
@@ -339,7 +390,7 @@ export function PolishRunner({ bookId }: { bookId: string }) {
         subtitle="润色归档"
       />
 
-      <div className="page">
+      <div className="page page--stack-bar">
         <AutoBanner bookId={bookId} stage="polish" chapterNo={chapterNo} busy={phase === 'running'} />
         <StageHead stage="polish" model={model} />
 
@@ -499,7 +550,18 @@ export function PolishRunner({ bookId }: { bookId: string }) {
         </div>
       </div>
 
-      <div className="bottom-bar">
+      <div className={`bottom-bar${showRequest ? ' bottom-bar--stack' : ''}`}>
+        {/* ★ 「我的要求」常驻在按钮上方（领导 2026-09-20 选的形态）：
+            写上就按这个要求润色，不写就按默认跑。内容按「书 + 章」存着，下次进来还在。 */}
+        {showRequest ? (
+          <input
+            className="input request-box"
+            value={request}
+            spellCheck={false}
+            placeholder="这次润色有什么要求？（可留空）"
+            onChange={(event) => onRequestChange(event.target.value)}
+          />
+        ) : null}
         {phase === 'running' ? (
           <button type="button" className="btn btn--block" onClick={stop}>
             <IconStop size={18} /> 停下

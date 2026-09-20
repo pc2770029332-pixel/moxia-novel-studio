@@ -447,12 +447,52 @@ console.log('【3】写作页打字 + 自动保存')
 await evalJs(`document.querySelector('.bottom-bar .btn').click(); true`)
 await waitFor('.editor__area')
 console.log('  写作页路由', await evalJs('location.hash'))
+
+/* ★ 键盘不许挡住输入框（v0.5.0）：安卓 15+ 少了这句声明，软键盘弹出来只缩
+   「视觉视口」、布局视口不变，编辑区底下那段就被压在键盘下面了。 */
+const viewportMeta = String(
+  await evalJs(`(document.querySelector('meta[name="viewport"]') || {}).content || ''`)
+)
+if (!viewportMeta.includes('interactive-widget=resizes-content')) {
+  problems.push('viewport 少了 interactive-widget=resizes-content（键盘会挡住输入框）')
+}
+
+/* ★ 打字之前先量一遍布局（v0.5.0）：自动保存不许让任何东西挪位置。
+   以前底部「保存中…/已保存」是忽隐忽现的，一出现就把「上一章/下一章」挤得换行，
+   底部栏变高 → 正文框变矮 → 领导正看的那一行就跑了（停一次笔跳一下）。 */
+const layoutOf = `(() => {
+  const r = document.querySelector('.editor__area').getBoundingClientRect()
+  const f = document.querySelector('.editor__foot').getBoundingClientRect()
+  return JSON.stringify({
+    area: Math.round(r.height),
+    areaTop: Math.round(r.top),
+    foot: Math.round(f.height),
+  })
+})()`
+const layoutBefore = JSON.parse(await evalJs(layoutOf))
+
 await evalJs(`window.__setValue(document.querySelector('.editor__area'),
   '他推开那扇门的时候，外面的雨正下得没有道理。\\n\\n屋里没有开灯，只有炉火在墙角慢慢地烧。\\n\\n“你来了。”一个声音从暗处传出来。'); true`)
 await sleep(1600)
 const footText = await evalJs(`document.querySelector('.editor__foot').textContent`)
 console.log('  底栏：', footText)
 if (!footText.includes('已保存')) problems.push('自动保存没有显示「已保存」')
+
+/* ★ 存完之后再量一遍，三个数必须一模一样（v0.5.0） */
+const layoutAfter = JSON.parse(await evalJs(layoutOf))
+console.log('  布局（存前 / 存后）：', JSON.stringify({ before: layoutBefore, after: layoutAfter }))
+if (layoutAfter.foot !== layoutBefore.foot) {
+  problems.push(
+    `自动保存时底部栏高度变了（${layoutBefore.foot} → ${layoutAfter.foot}），正文框会跟着跳`
+  )
+}
+if (layoutAfter.area !== layoutBefore.area) {
+  problems.push(`自动保存时正文框高度变了（${layoutBefore.area} → ${layoutAfter.area}）`)
+}
+if (layoutAfter.areaTop !== layoutBefore.areaTop) {
+  problems.push(`自动保存时正文框位置变了（${layoutBefore.areaTop} → ${layoutAfter.areaTop}）`)
+}
+
 await check('写作页')
 await shot('03-editor-typed')
 

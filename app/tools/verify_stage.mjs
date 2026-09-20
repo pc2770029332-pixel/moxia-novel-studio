@@ -1406,6 +1406,26 @@ if (!polishIdle.buttons.some((b) => b.includes('润色第 1 章'))) {
 if (!polishIdle.placeholder) problems.push('润色页没有空态引导')
 await shot('23-polish-idle')
 
+/* ★ 「我的要求」（v0.5.0）：开跑**之前**先交代一句，省掉「跑完才发现不对、再返工」那一轮 */
+const REQ = '对话多一点，少写心理描写'
+const hasRequestBox = await evalJs(`!!document.querySelector('.request-box')`)
+if (!hasRequestBox) problems.push('润色页没有「我的要求」输入框（该常驻在按钮上方）')
+await evalJs(`(() => {
+  const el = document.querySelector('.request-box')
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+  setter.call(el, ${JSON.stringify(REQ)})
+  el.dispatchEvent(new Event('input', { bubbles: true }))
+  return true
+})()`)
+await sleep(700)
+const reqStored = await evalJs(`(async () => {
+  const store = await import('/src/lib/store.ts')
+  return await store.getMeta('polish-request:' + ${JSON.stringify(bookId)} + ':1', '')
+})()`)
+console.log('  我的要求：', JSON.stringify({ box: hasRequestBox, stored: reqStored }))
+if (reqStored !== REQ) problems.push('「我的要求」没存下来（刷新后会丢）：' + reqStored)
+await shot('23b-polish-request')
+
 await clickBottom('润色第')
 await waitFor('.ai-bar--live')
 await sleep(700)
@@ -1426,6 +1446,7 @@ const polishCall = JSON.parse(
       plan: all.includes('【本章细纲】') && all.includes('时间地点：周一上午'),
       draft: all.includes('【本章初稿】') && all.includes('雨声打在玻璃上'),
       rules: all.includes('【写作要求】') && all.includes('不改剧情') && all.includes('2000 字左右'),
+      request: all.includes('【作者对这一次润色的要求】') && all.includes(${JSON.stringify(REQ)}),
     })
   })()`)
 )
@@ -1433,6 +1454,7 @@ console.log('  七层上下文：', JSON.stringify(polishCall))
 for (const layer of ['system', 'outline', 'cards', 'recap', 'plan', 'draft', 'rules']) {
   if (!polishCall[layer]) problems.push(`润色的请求里少了「${layer}」那一层`)
 }
+if (!polishCall.request) problems.push('「我的要求」没有进提示词')
 
 const polishReview = JSON.parse(
   await evalJs(`JSON.stringify({
@@ -1496,6 +1518,13 @@ if (!afterArchive.notFromDraft) problems.push('正文用的还是初稿，没经
 if (afterArchive.draftKept < 1000) problems.push('归档把初稿弄丢了（初稿应当留着）')
 if (!(afterArchive.bookChars > 0)) problems.push('归档后全书字数没有跟着涨')
 if (!afterArchive.bar.includes('第 2 章')) problems.push('归档后没有自动跳到下一章：' + afterArchive.bar)
+
+/* ★ 换到下一章应当自动把上一章的要求带过来（省得每章重打一遍） */
+const inheritedReq = await evalJs(
+  `(document.querySelector('.request-box') || {}).value || '(没有输入框)'`
+)
+console.log('  第 2 章继承的要求：', JSON.stringify(inheritedReq))
+if (inheritedReq !== REQ) problems.push('换章后没有继承上一章的要求：' + inheritedReq)
 await checkOverflow('润色页-归档后')
 await shot('26-polish-archived')
 

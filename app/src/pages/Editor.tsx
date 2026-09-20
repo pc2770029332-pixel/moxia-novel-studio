@@ -489,9 +489,13 @@ export function Editor({ bookId, chapterId }: { bookId: string; chapterId?: stri
       />
 
       <div className="editor">
+        {/* ★ 非受控（`key` + `defaultValue`），别改回 `value`（2026-09-20 修）：
+            受控写法下每打一个字都要走一遍 React 渲染，中文输入法组合期间被打断，
+            光标就会乱跳。现在打字完全不惊动 React，只有换章时靠 `key` 重建输入框。 */}
         <textarea
+          key={currentId ?? 'no-chapter'}
           className="editor__area"
-          value={draft}
+          defaultValue={draft}
           onChange={(event) => onDraftChange(event.target.value)}
           placeholder={
             currentChapter
@@ -507,8 +511,13 @@ export function Editor({ bookId, chapterId }: { bookId: string; chapterId?: stri
           <div className="editor__stat">
             <span>{formatCount(countChars(draft))} 字</span>
             <span>{countParagraphs(draft)} 段</span>
-            {saveState === 'saving' ? <span className="editor__saveflag">保存中…</span> : null}
-            {saveState === 'saved' ? <span className="editor__saveflag">已保存</span> : null}
+            {/* ★ 固定占位，别改回「出现/消失」（2026-09-20 修）：
+                这两个字忽隐忽现会让这一行忽宽忽窄 → 窄屏上把「上一章/下一章」挤得换行
+                → 底部栏变高 → 正文框变矮 → 领导正看的那一行就跑了。
+                而停笔 800 毫秒就自动保存一次，等于每停一次笔跳一下。现在位置永远占着。 */}
+            <span className="editor__saveflag">
+              {saveState === 'saving' ? '保存中…' : saveState === 'saved' ? '已保存' : ''}
+            </span>
           </div>
           <button
             type="button"

@@ -3,8 +3,8 @@
 一个装在安卓手机上、像 App 一样使用的小说创作工作台。稿子存在手机本地，断网也能写。
 
 > 当前状态：**第二版六步全部完成 —— 六环全通，能「一路跑到底」，新建作品改成跟 AI 聊几句**
-> 最新存档：`v0.4.1-export-20260919`（**修好导出**：App 里点导出会弹系统分享面板，能存文件也能直接发微信）
-> 上一个存档：`v0.4.0-ideate-20260919`（「策划」聊天页：说一段想法 → AI 提炼成任务书 → 你改 → 开工）
+> 最新存档：`v0.5.0-ux-20260920`（**润色可以先说要求再开跑；改稿不再乱跳、输入法不再挡字**）
+> 上一个存档：`v0.4.1-export-20260919`（修好导出：App 里点导出会弹系统分享面板，能存文件也能直接发微信）
 
 ---
 
@@ -122,7 +122,7 @@ unset NODE_OPTIONS                      # 本机环境有 node 注入，装包/�
 /usr/local/bin/npm run verify:ideate    # 「策划」聊天页验收（聊 → 提炼 → 建书，不花额度）
 /usr/local/bin/npm run verify:stage     # AI 环节验收（六环 + 一路跑真跑一遍，不花额度）
 /usr/local/bin/npm run verify:live      # 线上冒烟：直接打开线上真地址验一遍（发布后跑）
-/usr/local/bin/npm run test:prompts     # 提示词与安全阀单测（197 条，0.05 秒，不用起浏览器）
+/usr/local/bin/npm run test:prompts     # 提示词与安全阀单测（206 条，0.05 秒，不用起浏览器）
 /usr/local/bin/npm run test:native      # 原生开关单测（屏幕常亮 + 后台服务 + 导出文件，54 条，0.3 秒，不用手机）
 ```
 
@@ -237,7 +237,7 @@ https://dafbeb541bf14a6b88747d0de6be71ec.sg.agentos-app.run
 
 ### 安卓 App（APK）—— 装在手机上的那一版
 
-**桌面上的 `墨匣-0.4.1-安卓版.apk`**，微信「文件传输助手」发到手机 → 点开安装。
+**桌面上的 `墨匣-0.5.0-安卓版.apk`**，微信「文件传输助手」发到手机 → 点开安装。
 
 ⚠️ **网页版和 App 版的稿子是两个地方**（各自存在打开它的那个容器里）。
 搬家：**在一边导出备份 → 在另一边导入备份**（两边都能导出、都能导入）。
@@ -272,7 +272,7 @@ cd app && /usr/local/bin/npm run pack && cd ..
    （`gradlew --version` 能跑**不代表**能编译：它只打印版本号。）
 3. **版本号要手动同步两处**：`app/package.json` 的 `version`（网页版显示的那个，
    由 `vite.config.ts` 注入）和 `android/app/build.gradle` 的 `versionCode` / `versionName`。
-   换算：`0.4.1 → 401`（主×10000 + 次×100 + 修订）。
+   换算：`0.5.0 → 500`（主×10000 + 次×100 + 修订）。
 4. **图标和启动图是脚本生成的**，别手改 png：`app/tools/make_android_icons.py`
    （15 个图标 + 22 张启动图）。⚠️ 启动图的资源目录名限定符顺序是
    **方向 → night → 密度**（`drawable-port-night-hdpi`），**写反了不报错，只默默忽略**，

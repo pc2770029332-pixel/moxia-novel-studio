@@ -382,13 +382,24 @@ textarea {
   gap: 10px;
   align-items: center;
   min-width: 0;
+  /* ★ 底部栏高度必须恒定（2026-09-20）：文字挤不下就裁掉，
+     绝不让它把「上一章/下一章」挤得换行——一换行正文框就变矮，光标那行就跑了。 */
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .editor__saveflag {
   color: var(--accent);
+  /* ★ 固定宽度（2026-09-20）：不管有没有字都占这么宽。
+     以前是"有字才出现"，一出现这一行就变宽，窄屏上就出上面那个连锁反应。 */
+  flex: 0 0 auto;
+  min-width: 54px;
+  white-space: nowrap;
 }
 
 .editor__navbtn {
+  /* ★ 不许被压缩（2026-09-20）：被压就会换行，底部栏一高正文框就矮。 */
+  flex: 0 0 auto;
   height: 34px;
   padding: 0 12px;
   border-radius: 10px;
@@ -1649,7 +1660,8 @@ textarea {
   line-height: 1.6;
 }
 
-.bottom-bar--chat {
+.bottom-bar--chat,
+.bottom-bar--stack {
   flex-direction: column;
   align-items: stretch;
   gap: 8px;
@@ -1681,4 +1693,29 @@ textarea {
 
 .chat-compose__send:disabled {
   opacity: 0.35;
+}
+
+/* ------------------------------------------------------------
+   润色页：「我的要求」输入框（v0.5.0）
+   常驻在「润色第 N 章」按钮上方，写上就按这个要求润色，不写就按默认跑。
+   ------------------------------------------------------------ */
+
+.request-box {
+  flex: 0 0 auto;
+  width: 100%;
+  height: 42px;
+  font-size: 14px;
+}
+
+/* 底部操作栏变成两行（输入框 + 按钮）时，页面要多留一点下边距，
+   不然最后一个卡片会被压住。★ 不管在哪个状态都留这么多——
+   只在 idle 留的话，一开跑下边距骤变，页面又跳一下。 */
+.page--stack-bar {
+  padding-bottom: calc(var(--safe-bottom) + 152px);
+}
+
+/* 竖排操作栏里的按钮不许被 flex 拉伸（`.bottom-bar .btn` 是 flex:1 1 0，
+   在 column 布局里那是「高度」，会把按钮抻变形） */
+.bottom-bar--stack .btn {
+  flex: 0 0 auto;
 }

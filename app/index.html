@@ -2,9 +2,13 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <!-- ★ interactive-widget=resizes-content 不能删（2026-09-20 加）：
+         安卓 15+ 默认只缩「视觉视口」，布局视口不变 —— 页面以为屏幕还是原来那么高，
+         软键盘弹出来就把编辑区底下那段压在键盘下面了（领导反馈「输入法完全挡住想改的内容」）。
+         加这一句之后，键盘弹起时布局高度会跟着缩，`.app{height:100dvh}` 才会真的变矮。 -->
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no, interactive-widget=resizes-content"
     />
     <title>墨匣 · 小说创作台</title>
     <meta name="description" content="装在手机上的小说创作工作台，稿子存在本地，断网也能写。" />

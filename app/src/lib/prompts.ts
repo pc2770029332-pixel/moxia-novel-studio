@@ -138,6 +138,29 @@ export function feedbackBlock(feedback?: string): string {
 `
 }
 
+/**
+ * 「开始前的要求」。
+ *
+ * 和 `feedbackBlock` 不是一回事，别合并：
+ * - `feedbackBlock` 是**跑完之后**领导发现不对，让他照着重写（返工）。
+ * - 这个是**开跑之前**领导先交代一句（省掉那一轮返工）。
+ *
+ * ⚠️ 必须写明「不能违反铁律」。不然模型会为了满足这条要求去改剧情、加人物——
+ * 那正是润色最不能碰的东西（领导要的是改写法，不是改故事）。
+ */
+export function requestBlock(request?: string): string {
+  const text = (request ?? '').trim()
+  if (!text) return ''
+  return `
+【作者对这一次润色的要求】
+作者在开始之前特别交代了一句：
+「${text}」
+
+**在不违反上面铁律的前提下**（不改剧情、不加人物、字数要达标），优先照这条要求来。
+这条要求管的是「怎么写」，不能改变细纲里定下的事件、人物和结局。
+`
+}
+
 export function buildOutlineMessages(
   project: ProjectState,
   cards: Card[],
@@ -620,8 +643,10 @@ export function buildPolishMessages(options: {
   draft: string
   /** 「退回重写」的一句话意见 */
   feedback?: string
+  /** 开始润色**之前**领导提的要求（v0.5.0）。和 feedback 可以同时有 */
+  request?: string
 }): ChatMessage[] {
-  const { project, cards, plans, chapterNo, draft, feedback } = options
+  const { project, cards, plans, chapterNo, draft, feedback, request } = options
   const targetWords = targetWordsOf(project)
   const plan = plans.find((item) => item.chapterNo === chapterNo)
   const low = Math.round(targetWords * 0.9)
@@ -644,7 +669,7 @@ ${writingRules(project, chapterNo, targetWords, [
   '- 这一遍是润色定稿：**不改剧情，只改写法**。',
   '- 去 AI 味是第一要务：删掉套话与空泛的情绪概括，换成具体的动作、对话、细节；打散机械的排比与重复句式。',
   `- 字数要补到 ${targetWords} 字左右（${low}–${high} 字），这是硬要求。`,
-])}${feedbackBlock(feedback)}
+])}${requestBlock(request)}${feedbackBlock(feedback)}
 【怎么交稿】
 只输出润色后的完整正文：第一行是章节标题，空一行，然后接正文。
 不要输出修改说明、不要两版对照、不要加注释。`
