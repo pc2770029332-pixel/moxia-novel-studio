@@ -16,6 +16,17 @@ export type Route =
   | { name: 'write'; bookId: string; chapterId?: string }
   | { name: 'bible'; bookId: string }
   | { name: 'settings' }
+  /**
+   * ★ 「参照库」（蒸馏）—— 和「书架」是**两套完全独立的东西**。
+   *
+   * 书架放的是领导自己写的书；参照库放的是**别人的书里抽出来的写法**，
+   * 独立存放、不属于任何一本书（`DistillJob` 连 `bookId` 都没有）。
+   * 所以路由也另起一段，不挂在 `#/book/<id>` 下面。
+   */
+  | { name: 'library' }
+  | { name: 'distill-import' }
+  | { name: 'distill-run'; distillId: string }
+  | { name: 'distill-review'; distillId: string }
 
 /** 地址里出现的环节名，认不出来就当没填 */
 const STAGE_KEYS: StageKey[] = [
@@ -47,6 +58,14 @@ export function routeToPath(route: Route): string {
       const base = `#/write/${encodeURIComponent(route.bookId)}`
       return route.chapterId ? `${base}/${encodeURIComponent(route.chapterId)}` : base
     }
+    case 'library':
+      return '#/library'
+    case 'distill-import':
+      return '#/library/import'
+    case 'distill-run':
+      return `#/library/run/${encodeURIComponent(route.distillId)}`
+    case 'distill-review':
+      return `#/library/review/${encodeURIComponent(route.distillId)}`
   }
 }
 
@@ -77,6 +96,14 @@ export function parseHash(hash: string): Route {
       return parts[2]
         ? { name: 'write', bookId: parts[1], chapterId: parts[2] }
         : { name: 'write', bookId: parts[1] }
+    case 'library': {
+      if (!parts[1]) return { name: 'library' }
+      if (parts[1] === 'import') return { name: 'distill-import' }
+      if (!parts[2]) return { name: 'library' }
+      if (parts[1] === 'run') return { name: 'distill-run', distillId: parts[2] }
+      if (parts[1] === 'review') return { name: 'distill-review', distillId: parts[2] }
+      return { name: 'library' }
+    }
     case 'shelf':
     default:
       return { name: 'shelf' }

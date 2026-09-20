@@ -1,0 +1,550 @@
+/**
+ * 参照库审核页 —— 领导在这儿决定「哪些条目真的能用」。
+ *
+ * ★ 三条必须让他在界面上看明白的事：
+ *
+ * 1. **抽出来的都是候选，点「收下」才算数。** 跟正文流程一个规矩：
+ *    没点收下之前，什么都不落进正式参照库，主笔也拿不到。
+ *
+ * 2. **A/B/C 能进提示词，D/E 不能。** 世界观（D）是别人的设定、情节节点（E）是别人的情节，
+ *    照搬就是抄。它们仍然收进来，是给领导**自己看着参考**用的，不是给 AI 用的。
+ *    这一条必须写在明面上，不能让他以为「收下了 AI 就会用」。
+ *
+ * 3. **点条目能回原文。** 每条都带着「从哪一块、哪句话来的」，点开就能核对 ——
+ *    这是「AI 有没有编」这件事唯一能让领导自己验证的地方。
+ */
+
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Modal, TopBar } from '../../components/ui'
+import { IconBack, IconCheck } from '../../components/icons'
+import * as store from '../../lib/store'
+import type { AliasCandidate, DistillJob, DistillRef, DistillRefKind } from '../../lib/types'
+import {
+  BORROW_LEVELS,
+  BORROW_OF_KIND,
+  DISTILL_REF_KIND_LABEL,
+  NARRATIVE_FUNCS,
+  SCENE_TYPES,
+} from '../../lib/types'
+import { goBack, navigate } from '../../lib/router'
+import { toast } from '../../lib/toast'
+import { canInject, mergeRefsByAlias } from '../../lib/distill/merge'
+
+/** 标签页顺序：把「场景范文」放第一位 —— 它是这个功能最值钱的一类 */
+const KIND_ORDER: DistillRefKind[] = [
+  'scene',
+  'causal',
+  'character',
+  'structure',
+  'world',
+  'event',
+]
+
+/** 这一类的可借用度，用一句话说清「能不能给 AI 看」 */
+function borrowNote(kind: DistillRefKind): string {
+  const info = BORROW_LEVELS.find((item) => item.level === BORROW_OF_KIND[kind])
+  if (!info) return ''
+  return `${info.level} 级 · ${info.label} —— ${info.what}`
+}
+
+export function DistillReview({ distillId }: { distillId: string }) {
+  const [job, setJob] = useState<DistillJob | null>(null)
+  const [refs, setRefs] = useState<DistillRef[]>([])
+  const [aliases, setAliases] = useState<AliasCandidate[]>([])
+  const [ready, setReady] = useState(false)
+  const [missing, setMissing] = useState(false)
+
+  const [kind, setKind] = useState<DistillRefKind>('scene')
+  const [sceneType, setSceneType] = useState('')
+  const [func, setFunc] = useState('')
+  const [detail, setDetail] = useState<DistillRef | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const reload = useCallback(async () => {
+    try {
+      const [nextJob, nextRefs, nextAliases] = await Promise.all([
+        store.getDistill(distillId),
+        store.listDistillRefs(distillId),
+        store.listAliasCandidates(distillId),
+      ])
+      if (!nextJob) {
+        setMissing(true)
+        return
+      }
+      setJob(nextJob)
+      setRefs(nextRefs)
+      setAliases(nextAliases.filter((item) => item.decision === 'pending'))
+    } catch (error) {
+      toast('读取参照库失败：' + (error instanceof Error ? error.message : String(error)))
+    } finally {
+      setReady(true)
+    }
+  }, [distillId])
+
+  useEffect(() => {
+    void reload()
+  }, [reload])
+
+  const countOf = useCallback(
+    (target: DistillRefKind) => refs.filter((ref) => ref.kind === target).length,
+    [refs]
+  )
+
+  /* 筛选出来的条目（当前标签页 + 两条轴） */
+  const visible = useMemo(
+    () =>
+      refs.filter((ref) => {
+        if (ref.kind !== kind) return false
+        if (kind !== 'scene') return true
+        if (sceneType && ref.sceneType !== sceneType) return false
+        if (func && ref.func !== func) return false
+        return true
+      }),
+    [refs, kind, sceneType, func]
+  )
+
+  /*
+   * 两条轴的候选值。
+   * ⚠️ **以库里实际出现的值为准，不能只列预设表** —— 模型有时会自创一个类型名
+   * （提示词里给了闭集也拦不住偶尔的发挥）。只列预设表的话，那些条目就**筛不出来也看不见**，
+   * 领导会以为它们丢了。
+   */
+  const sceneTypes = useMemo(() => {
+    const used = new Set(refs.filter((r) => r.kind === 'scene').map((r) => r.sceneType).filter(Boolean))
+    const ordered = SCENE_TYPES.map((item) => item.name).filter((name) => used.has(name))
+    const extra = Array.from(used).filter((name) => !ordered.includes(name))
+    return [...ordered, ...extra]
+  }, [refs])
+
+  const funcs = useMemo(() => {
+    const used = new Set(refs.filter((r) => r.kind === 'scene').map((r) => r.func).filter(Boolean))
+    const ordered = NARRATIVE_FUNCS.map((item) => item.name).filter((name) => used.has(name))
+    const extra = Array.from(used).filter((name) => !ordered.includes(name))
+    return [...ordered, ...extra]
+  }, [refs])
+
+  const acceptedCount = refs.filter((ref) => ref.acceptedAt).length
+  const acceptedVisible = visible.filter((ref) => ref.acceptedAt).length
+
+  const accept = async (targets: DistillRef[]) => {
+    if (targets.length === 0) return
+    setBusy(true)
+    try {
+      const now = Date.now()
+      const updated = targets.map((ref) => ({ ...ref, acceptedAt: now, updatedAt: now }))
+      await store.saveDistillRefs(updated)
+      toast(`收下 ${updated.length} 条`)
+      await reload()
+      setDetail(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const unaccept = async (targets: DistillRef[]) => {
+    setBusy(true)
+    try {
+      const updated = targets.map((ref) => {
+        const next = { ...ref, updatedAt: Date.now() }
+        delete next.acceptedAt
+        return next
+      })
+      await store.saveDistillRefs(updated)
+      await reload()
+      setDetail(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const decideAlias = async (candidate: AliasCandidate, accepted: boolean) => {
+    setBusy(true)
+    try {
+      if (!accepted) {
+        await store.saveAliasCandidate({ ...candidate, decision: 'rejected', updatedAt: Date.now() })
+      } else {
+        const merged = mergeRefsByAlias(refs, candidate.names)
+        if (merged) {
+          await store.saveDistillRef(merged.merged)
+          await Promise.all(merged.absorbed.map((id) => store.deleteDistillRef(id)))
+          toast(`已把 ${candidate.names.join('、')} 并成一条`)
+        }
+        await store.saveAliasCandidate({ ...candidate, decision: 'accepted', updatedAt: Date.now() })
+      }
+      await reload()
+    } catch (error) {
+      toast('处理失败：' + (error instanceof Error ? error.message : String(error)))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (missing) {
+    return (
+      <div className="app">
+        <TopBar
+          title="参照库"
+          left={
+            <button
+              type="button"
+              className="iconbtn"
+              aria-label="返回"
+              onClick={() => navigate({ name: 'library' })}
+            >
+              <IconBack size={20} />
+            </button>
+          }
+        />
+        <div className="page">
+          <div className="hint-box">这个参照库已经不在了，可能被删掉了。</div>
+        </div>
+      </div>
+    )
+  }
+
+
+  return (
+    <div className="app">
+      <TopBar
+        title={job?.sourceTitle ?? '参照库'}
+        subtitle={`已收下 ${acceptedCount} / 共 ${refs.length} 条`}
+        left={
+          <button
+            type="button"
+            className="iconbtn"
+            aria-label="返回"
+            onClick={() => goBack({ name: 'library' })}
+          >
+            <IconBack size={20} />
+          </button>
+        }
+      />
+
+      <div className="page">
+        {!ready ? (
+          <div className="hint-box">正在打开…</div>
+        ) : refs.length === 0 ? (
+          <div className="hint-box">
+            还没整理出参照条目。回上一页把跑批跑完，条目会在这里出现。
+          </div>
+        ) : (
+          <>
+            <div className="hint-box" style={{ paddingTop: 4 }}>
+              这些都是<b>候选</b>，点「收下」才算数 —— 没收下的不会给主笔看。
+              <br />
+              每一条都带着「从原文哪儿来的」，点开能核对。核对过再收，最稳。
+            </div>
+
+            {aliases.length > 0 ? (
+              <>
+                <div className="section-title">要你确认的名字（{aliases.length} 组）</div>
+                {aliases.map((candidate) => (
+                  <div key={candidate.id} className="carditem">
+                    <div className="carditem__head">
+                      <div className="carditem__title">{candidate.names.join(' ＝ ')}</div>
+                      <span className="list__trail">
+                        {candidate.confidence === 'high' ? '比较像' : '可能'}
+                      </span>
+                    </div>
+                    <div className="carditem__body" style={{ WebkitLineClamp: 2 }}>
+                      判断依据：{candidate.reason}
+                    </div>
+                    <div className="carditem__actions">
+                      <button
+                        type="button"
+                        className="btn btn--sm btn--primary"
+                        disabled={busy}
+                        onClick={() => void decideAlias(candidate, true)}
+                      >
+                        是同一个人
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--sm btn--ghost"
+                        disabled={busy}
+                        onClick={() => void decideAlias(candidate, false)}
+                      >
+                        不是
+                      </button>
+                    </div>
+                    <div className="row__hint" style={{ marginTop: 8 }}>
+                      点「是同一个人」会把他们的性格、事迹、出处并成一条。
+                      拿不准就别并 —— 并错了比不并糟得多。
+                    </div>
+                  </div>
+                ))}
+              </>
+            ) : null}
+
+            {/*
+              六类标签在 390px 宽的屏幕上排不下（每个只剩 60 多像素）。
+              所以改成**横向滚动**，不换行 —— 换行会把每行挤成两三个字，更难认。
+            */}
+            <div className="tabs" style={{ overflowX: 'auto', flexWrap: 'nowrap', marginTop: 16 }}>
+              {KIND_ORDER.filter((key) => countOf(key) > 0).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={'tab' + (kind === key ? ' tab--active' : '')}
+                  style={{ flex: '0 0 auto', padding: '0 14px', whiteSpace: 'nowrap' }}
+                  onClick={() => {
+                    setKind(key)
+                    setSceneType('')
+                    setFunc('')
+                  }}
+                >
+                  {DISTILL_REF_KIND_LABEL[key]} {countOf(key)}
+                </button>
+              ))}
+            </div>
+
+            <div className="hint-box" style={{ padding: '0 2px 10px' }}>
+              {borrowNote(kind)}
+              {BORROW_OF_KIND[kind] === 'D' || BORROW_OF_KIND[kind] === 'E' ? (
+                <>
+                  <br />
+                  <b>这一类收下了也不会进主笔的提示词</b>，只是存着给你自己翻。
+                </>
+              ) : null}
+            </div>
+
+            {kind === 'scene' ? (
+              <>
+                <div className="section-title">按场面类型筛</div>
+                <div className="chips">
+                  <button
+                    type="button"
+                    className={'chip' + (sceneType === '' ? ' chip--active' : '')}
+                    onClick={() => setSceneType('')}
+                  >
+                    全部
+                  </button>
+                  {sceneTypes.map((name) => (
+                    <button
+                      key={name}
+                      type="button"
+                      className={'chip' + (sceneType === name ? ' chip--active' : '')}
+                      onClick={() => setSceneType(name)}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="section-title">按它在故事里的作用筛</div>
+                <div className="chips">
+                  <button
+                    type="button"
+                    className={'chip' + (func === '' ? ' chip--active' : '')}
+                    onClick={() => setFunc('')}
+                  >
+                    全部
+                  </button>
+                  {funcs.map((name) => (
+                    <button
+                      key={name}
+                      type="button"
+                      className={'chip' + (func === name ? ' chip--active' : '')}
+                      onClick={() => setFunc(name)}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : null}
+
+            <div className="section-title">
+              筛出来 {visible.length} 条
+              {acceptedVisible > 0 ? `（已收下 ${acceptedVisible} 条）` : ''}
+            </div>
+
+            {visible.length === 0 ? (
+              <div className="hint-box">这一类里没有符合筛选条件的条目。</div>
+            ) : (
+              visible.map((ref) => (
+                <div key={ref.id} className="carditem">
+                  <div className="carditem__head">
+                    <div className="carditem__title">{ref.title}</div>
+                    <span
+                      className="list__trail"
+                      style={{ color: canInject(ref) ? 'var(--accent)' : 'var(--text-3)' }}
+                    >
+                      {ref.acceptedAt ? '已收下 · ' : ''}
+                      {ref.borrow} 级
+                    </span>
+                  </div>
+
+                  {ref.situation ? (
+                    <div className="row__hint" style={{ marginTop: 4 }}>
+                      {ref.situation}
+                    </div>
+                  ) : null}
+
+                  <div className="carditem__body">{ref.body}</div>
+
+                  {ref.craft ? (
+                    <div
+                      className="row__hint"
+                      style={{ marginTop: 8, color: 'var(--text-2)' }}
+                    >
+                      值得学：{ref.craft}
+                    </div>
+                  ) : null}
+
+                  <div className="carditem__actions">
+                    {ref.acceptedAt ? (
+                      <button
+                        type="button"
+                        className="btn btn--sm btn--ghost"
+                        disabled={busy}
+                        onClick={() => void unaccept([ref])}
+                      >
+                        取消收下
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn--sm btn--primary"
+                        disabled={busy}
+                        onClick={() => void accept([ref])}
+                      >
+                        收下
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn--sm btn--ghost"
+                      onClick={() => setDetail(ref)}
+                    >
+                      看原文出处
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </>
+        )}
+      </div>
+
+      {refs.length > 0 ? (
+        <div className="bottom-bar">
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={() => navigate({ name: 'distill-run', distillId })}
+          >
+            跑批进度
+          </button>
+          <button
+            type="button"
+            className="btn btn--primary"
+            disabled={busy || visible.length === 0 || acceptedVisible === visible.length}
+            onClick={() => void accept(visible.filter((ref) => !ref.acceptedAt))}
+          >
+            <IconCheck size={18} />
+            这一批全收下（{visible.filter((ref) => !ref.acceptedAt).length}）
+          </button>
+        </div>
+      ) : null}
+
+      <Modal
+        open={detail !== null}
+        title={detail?.title ?? ''}
+        desc={
+          detail
+            ? `${DISTILL_REF_KIND_LABEL[detail.kind]} · ${borrowNote(detail.kind)}`
+            : ''
+        }
+        onClose={() => setDetail(null)}
+      >
+        {detail ? (
+          <>
+            {detail.situation ? (
+              <div className="row__hint" style={{ marginBottom: 8 }}>
+                {detail.situation}
+              </div>
+            ) : null}
+
+            <div className="raw-box">
+              <textarea
+                className="textarea"
+                readOnly
+                value={detail.body}
+                style={{ minHeight: 160 }}
+              />
+            </div>
+
+            {detail.craft ? (
+              <div className="notice">
+                <div className="notice__title">值得学什么</div>
+                <div className="notice__body">{detail.craft}</div>
+              </div>
+            ) : null}
+
+            {detail.kind === 'scene' && !detail.craft.trim() ? (
+              <div className="hint-box">
+                ⚠️ 这条没写「值得学什么」，所以<b>不会</b>进主笔的提示词 ——
+                光丢一段别人的原文过去，主笔会照着抄情节。
+              </div>
+            ) : null}
+
+            <div className="section-title">原文出处（{detail.sources.length} 处）</div>
+            {detail.sources.length === 0 ? (
+              <div className="hint-box">
+                这条是从整本书的情节里提炼出来的结构，没有单一句原文出处。
+              </div>
+            ) : (
+              detail.sources.map((source, index) => (
+                <div key={`${source.chunkIdx}-${index}`} className="carditem">
+                  <div className="carditem__head">
+                    <div className="carditem__title">第 {source.chunkIdx} 块</div>
+                    <span className="list__trail">{source.marker}</span>
+                  </div>
+                  <div className="carditem__body" style={{ WebkitLineClamp: 6 }}>
+                    {source.quote}
+                  </div>
+                </div>
+              ))
+            )}
+
+            {detail.mergedFrom.length > 0 ? (
+              <div className="hint-box">
+                这条是并出来的，原来有：{detail.mergedFrom.join('、')}
+              </div>
+            ) : null}
+
+            {detail.alias.length > 0 ? (
+              <div className="hint-box">书里还叫过：{detail.alias.join('、')}</div>
+            ) : null}
+
+            <div className="modal__actions">
+              <button type="button" className="btn btn--ghost" onClick={() => setDetail(null)}>
+                关上
+              </button>
+              {detail.acceptedAt ? (
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  disabled={busy}
+                  onClick={() => void unaccept([detail])}
+                >
+                  取消收下
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn--primary"
+                  disabled={busy}
+                  onClick={() => void accept([detail])}
+                >
+                  收下
+                </button>
+              )}
+            </div>
+          </>
+        ) : null}
+      </Modal>
+    </div>
+  )
+}

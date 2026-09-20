@@ -75,12 +75,19 @@ export const CARD_KIND_LABEL: Record<CardKind, string> = {
 /**
  * 流水线上的 AI 角色，每个可以单独配一个模型。
  *
- * ⚠️ `ideator`（策划）**不在六环里**：它不进 `jobs` 表、不产生作业、也不参与调度。
- * 它只在「新建作品」时跟领导聊几句，把想法提炼成创作任务书（见 `lib/ideate.ts`）。
- * 所以 `ROLE_OF_JOB_KIND` 里**没有**它——那是六个环节的换算表，别往里加。
+ * ⚠️ `ideator`（策划）和 `distiller`（蒸馏师）**都不在六环里**：
+ * 它们不进 `jobs` 表、不产生作业、也不参与调度。
+ * - `ideator` 只在「新建作品」时跟领导聊几句，把想法提炼成创作任务书（见 `lib/ideate.ts`）。
+ * - `distiller` 只在「导入参考书」时干活，把别人的书写法整理成参照库（见 `lib/distill/`）。
+ * 所以 `ROLE_OF_JOB_KIND` 里**没有**它们——那是六个环节的换算表，别往里加。
+ *
+ * ★ 为什么蒸馏要单独一个角色、不蹭「记忆官」：蒸馏是**几百次批量调用**，
+ * 跟每章一次的摘要完全不是一个量级。蹭用的话，领导把记忆官指向便宜模型后，
+ * 蒸馏会拿同一个便宜模型跑一整本书，结果可能一塌糊涂，而他根本想不到是这里。
  */
 export type AiRole =
   | 'ideator'
+  | 'distiller'
   | 'outline'
   | 'planner'
   | 'detailer'
@@ -103,6 +110,12 @@ export const AI_ROLES: AiRoleInfo[] = [
     label: '策划',
     duty: '跟你聊几句，把想法变成创作任务书',
     hint: '建议用对话自然的模型；只在新建作品时聊一轮，很省',
+  },
+  {
+    key: 'distiller',
+    label: '蒸馏师',
+    duty: '把参考书里的写法整理成参照库（导入别人的书时用）',
+    hint: '要跑几百次，建议用便宜的模型；但它得**肯老实照抄原文**，太爱发挥的不行',
   },
   {
     key: 'outline',
@@ -173,6 +186,7 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
   defaultModel: '',
   roleModels: {
     ideator: '',
+    distiller: '',
     outline: '',
     planner: '',
     detailer: '',
@@ -182,6 +196,7 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
   },
   roleBaseUrls: {
     ideator: '',
+    distiller: '',
     outline: '',
     planner: '',
     detailer: '',
@@ -191,6 +206,7 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
   },
   roleApiKeys: {
     ideator: '',
+    distiller: '',
     outline: '',
     planner: '',
     detailer: '',
@@ -412,3 +428,323 @@ export interface ChapterPlan {
 export function planId(bookId: string, chapterNo: number): string {
   return `${bookId}#${chapterNo}`
 }
+
+/* ------------------------------------------------------------ 蒸馏参照库 */
+
+/**
+ * 「蒸馏」—— 喂一本同题材的小说进去，抽出一套**写法参照库**。
+ *
+ * ★ 三条设计决定（领导 2026-09-20 定的，改之前先读 `docs/v3-蒸馏方案.md`）：
+ *
+ * 1. **不是续写**。参照库**独立存放、不属于任何一本书**（所以 `DistillJob` 没有 `bookId`）。
+ *    目的只有一个：您开新书时，AI 写到相似场面能回头参考原书是怎么处理的。
+ * 2. **产物是「写法参照」不是「设定库」**。核心两类是 `scene`（场景范文 + 好在哪）
+ *    和 `causal`（处境 → 行为 → 为什么说得通），它们直指「情节不成立、对话不像人话」。
+ * 3. **必须分类**。按「场景类型 × 叙事功能」两条轴索引，写正文时才能按需挑出对的几条。
+ */
+
+export type DistillDepth = 'fast' | 'standard' | 'deep'
+
+export const DISTILL_DEPTH_LABEL: Record<DistillDepth, string> = {
+  fast: '快（只抽人物 + 世界观 + 场景范文）',
+  standard: '标准（再加因果链和结构）',
+  deep: '精（同一块跑两遍补漏 + 逐条溯源校验）',
+}
+
+export const DISTILL_DEPTH_HINT: Record<DistillDepth, string> = {
+  fast: '先看看这本书的料够不够。不建议拿它当正式参考。',
+  standard: '真的要用它开新书就选这个。多抽「因果链」和「结构」。',
+  deep: '这本书是您的主参照，愿意多花钱。同一块跑两遍，漏的能补回来一些。',
+}
+
+export type DistillStatus = 'queued' | 'running' | 'paused' | 'done' | 'error'
+
+export const DISTILL_STATUS_LABEL: Record<DistillStatus, string> = {
+  queued: '排队中',
+  running: '正在蒸馏',
+  paused: '已暂停',
+  done: '蒸馏完成',
+  error: '出错了',
+}
+
+/** 蒸馏跑批的进度阶段 */
+export type DistillPhase = '分块' | '抽取' | '合并' | '结构提炼' | '完成'
+
+export interface DistillJob {
+  id: string
+  /** 原书名（从文件名或正文里认出来的，可改） */
+  sourceTitle: string
+  status: DistillStatus
+  phase: DistillPhase
+  depth: DistillDepth
+  /** 用的块大小（字），切不出章节时的滑窗参数 */
+  chunkSize: number
+  /** 重叠多少字 —— 步长 = chunkSize - overlap，别写错（见 split.ts） */
+  overlap: number
+  /** 切章方式：按章切还是滑窗 */
+  splitMode: 'chapter' | 'window'
+  totalChunks: number
+  doneChunks: number
+  /** 抽取失败、跑完仍没抽成的块号（可以单独重跑） */
+  failedChunks: number[]
+  error: string
+  createdAt: number
+  updatedAt: number
+  finishedAt?: number
+}
+
+/** 一块原文 + 它的抽取结果（断点续跑和溯源都靠它） */
+export interface DistillChunk {
+  /** `<distillId>#<序号>` */
+  id: string
+  distillId: string
+  /** 从 1 开始 */
+  idx: number
+  /** 位置标记，如「第 12 章」或「片段 3」 */
+  marker: string
+  /** 原文 */
+  text: string
+  /** 模型原始返回，出问题时能翻出来看 */
+  raw: string
+  /** 解析后的结构化结果（宽容解析的产物） */
+  parsed: DistillChunkPayload | null
+  status: 'pending' | 'done' | 'error'
+  attempts: number
+  error: string
+  updatedAt: number
+}
+
+/** 一块抽出来的原始素材（还没合并、还没定级） */
+export interface DistillChunkPayload {
+  characters: RawCharacter[]
+  world: RawWorld[]
+  scenes: RawScene[]
+  causals: RawCausal[]
+  events: RawEvent[]
+}
+
+export interface RawCharacter {
+  name: string
+  role: string
+  traits: string[]
+  deeds: string[]
+  quote: string
+}
+
+export interface RawWorld {
+  item: string
+  kind: string
+  quote: string
+}
+
+export interface RawScene {
+  sceneType: string
+  func: string
+  situation: string
+  /** 逐字抄的原文片段，300~800 字 */
+  excerpt: string
+  /** ★ 这段好在哪、值得学什么 —— 没有这一句，主笔看了也学不会 */
+  craft: string
+}
+
+export interface RawCausal {
+  situation: string
+  behavior: string
+  why: string
+  consequence: string
+  quote: string
+}
+
+export interface RawEvent {
+  summary: string
+  characters: string[]
+  quote: string
+}
+
+/** 参照条目的类别 */
+export type DistillRefKind = 'character' | 'world' | 'scene' | 'causal' | 'structure' | 'event'
+
+export const DISTILL_REF_KIND_LABEL: Record<DistillRefKind, string> = {
+  character: '人物参照',
+  world: '世界观参照',
+  scene: '场景范文',
+  causal: '因果链',
+  structure: '结构参照',
+  event: '情节节点',
+}
+
+/**
+ * ★ 可借用度（领导 2026-09-20 定的抄袭红线）。
+ *
+ * **借「怎么写」是学习；借「写了什么」是抄袭。**
+ * A/B/C 是绿的，可以进提示词；D/E 只存进参照库给您自己看，**永远不进提示词**。
+ */
+export type BorrowLevel = 'A' | 'B' | 'C' | 'D' | 'E'
+
+export interface BorrowInfo {
+  level: BorrowLevel
+  label: string
+  /** 借的是什么 */
+  what: string
+  /** 能不能进主笔的提示词 */
+  canInject: boolean
+}
+
+export const BORROW_LEVELS: BorrowInfo[] = [
+  {
+    level: 'A',
+    label: '结构层',
+    what: '三幕节奏、钩子位置、卷末怎么收线',
+    canInject: true,
+  },
+  {
+    level: 'B',
+    label: '母题层',
+    what: '冲突模式、人物功能位、处境到行为的因果',
+    canInject: true,
+  },
+  {
+    level: 'C',
+    label: '写法层',
+    what: '这种场面怎么下笔：对话节奏、心理描写密度',
+    canInject: true,
+  },
+  {
+    level: 'D',
+    label: '设定层',
+    what: '具体的组织名、能力体系、世界观元素',
+    canInject: false,
+  },
+  {
+    level: 'E',
+    label: '情节层',
+    what: '具体的事件链：因为 A 所以 B 导致 C',
+    canInject: false,
+  },
+]
+
+/**
+ * 类别 → 可借用度。**这张表就是抄袭红线的落地**。
+ *
+ * ⚠️ 别把 `event` 改成能注入 —— 情节链是「表达」，照搬就是抄袭（见 `docs/v3-蒸馏方案.md` §九）。
+ * `event` 的价值在于**被二次提炼成 `structure`**（钩子位置、反派出场点、卷末收线方式），
+ * 提炼完就从 E 级变成 A 级了。这是「抄情节」变「学结构」的关键一步。
+ */
+export const BORROW_OF_KIND: Record<DistillRefKind, BorrowLevel> = {
+  structure: 'A',
+  character: 'B',
+  causal: 'B',
+  scene: 'C',
+  world: 'D',
+  event: 'E',
+}
+
+/** 一条参照条目 */
+export interface DistillRef {
+  id: string
+  distillId: string
+  kind: DistillRefKind
+  /** 可借用度。★ 只有 A/B/C 能进主笔的提示词 */
+  borrow: BorrowLevel
+  /** 一句话标题（列表里显示这个） */
+  title: string
+  /** 这条讲的是什么处境 / 这个人物是谁 */
+  situation: string
+  /** 正文：场景范文是原文片段；因果链是「行为 + 为什么」；人物是性格与言行 */
+  body: string
+  /** ★ 可借鉴的写法。只有 scene 有，但它是最值钱的一句 */
+  craft: string
+  /** 场景类型（两条轴之一，只有 scene 用） */
+  sceneType: string
+  /** 叙事功能（两条轴之一，只有 scene 用） */
+  func: string
+  /** 人物别名 */
+  alias: string[]
+  /** 世界观条目的细分类：势力 / 地点 / 规则 / 名词 */
+  worldKind: string
+  /** 因果链的四段 */
+  causal: { behavior: string; why: string; consequence: string } | null
+  /** ★ 溯源：这条是从哪段原文来的。点条目能回去看 */
+  sources: RefSource[]
+  /** 引用在原文里找得到吗。找不到 = 模型编的，默认不收 */
+  verified: boolean
+  /** 合并历史（将来想拆开还能拆） */
+  mergedFrom: string[]
+  /** 领导点过「收下」的时间。没有 = 还没落进正式参照库 */
+  acceptedAt?: number
+  updatedAt: number
+}
+
+export interface RefSource {
+  /** 第几块（1 起） */
+  chunkIdx: number
+  /** 位置标记，如「第 12 章」 */
+  marker: string
+  /** 逐字引用 */
+  quote: string
+}
+
+/** AI 提出、等领导点头的别名归并候选 */
+export interface AliasCandidate {
+  id: string
+  distillId: string
+  names: string[]
+  confidence: 'high' | 'medium'
+  reason: string
+  /** 'pending' 等领导点；'accepted' 合了；'rejected' 不合 */
+  decision: 'pending' | 'accepted' | 'rejected'
+  updatedAt: number
+}
+
+/* -------------------------------------------------- 蒸馏：两条轴的分类表 */
+
+export interface SceneTypeInfo {
+  /** 场景类型的名字，也是存进 `DistillRef.sceneType` 的值 */
+  name: string
+  /** 归在哪一大类下（只在界面上分组用） */
+  group: string
+  /**
+   * ★ 匹配用的触发词。
+   *
+   * 主笔写某一章之前，拿本章细纲去这里找 —— 命中哪个场景类型，
+   * 就从参照库里挑那个类型的范文注入。**这是「按需参考」的入口**。
+   */
+  keys: string[]
+}
+
+export const SCENE_TYPES: SceneTypeInfo[] = [
+  { name: '谈判', group: '对话', keys: ['谈判', '条件', '让步', '交换', '筹码', '交易'] },
+  { name: '审讯', group: '对话', keys: ['审讯', '审问', '盘问', '质问', '套话', '逼问'] },
+  { name: '试探', group: '对话', keys: ['试探', '探口风', '摸底', '打探', '旁敲侧击'] },
+  { name: '争吵', group: '对话', keys: ['争吵', '吵架', '翻脸', '争执', '吵起来'] },
+  { name: '表白', group: '对话', keys: ['表白', '告白', '示爱', '袒露心意'] },
+  { name: '日常闲聊', group: '对话', keys: ['闲聊', '闲谈', '日常', '吃饭', '喝茶', '聊天'] },
+  { name: '电话', group: '对话', keys: ['电话', '打电话', '通话', '来电'] },
+  { name: '肢体冲突', group: '冲突', keys: ['打斗', '动手', '交手', '搏斗', '厮打', '拳脚'] },
+  { name: '追逐', group: '冲突', keys: ['追逐', '逃跑', '追捕', '狂奔', '甩掉'] },
+  { name: '对峙', group: '冲突', keys: ['对峙', '僵持', '剑拔弩张', '针锋相对'] },
+  { name: '威胁', group: '冲突', keys: ['威胁', '恐吓', '警告', '要挟'] },
+  { name: '反击', group: '冲突', keys: ['反击', '反杀', '翻盘', '反将一军'] },
+  { name: '内心挣扎', group: '心理', keys: ['内心', '挣扎', '犹豫', '纠结', '动摇'] },
+  { name: '回忆闪回', group: '心理', keys: ['回忆', '闪回', '想起', '往事', '记忆'] },
+  { name: '做决定', group: '心理', keys: ['决定', '下定决心', '选择', '取舍'] },
+  { name: '崩溃', group: '心理', keys: ['崩溃', '失控', '绝望', '塌了'] },
+  { name: '群戏', group: '群戏', keys: ['会议', '宴会', '众人', '现场', '满座', '围观'] },
+  { name: '环境描写', group: '氛围', keys: ['环境', '景色', '天气', '街景', '房间'] },
+  { name: '转场', group: '氛围', keys: ['转场', '几天后', '与此同时', '另一边'] },
+]
+
+/** 叙事功能（两条轴里的横轴） */
+export const NARRATIVE_FUNCS: { name: string; keys: string[] }[] = [
+  { name: '埋钩子', keys: ['悬念', '钩子', '伏笔', '留个念想'] },
+  { name: '升级冲突', keys: ['升级', '加码', '激化', '恶化'] },
+  { name: '反转揭示', keys: ['反转', '真相', '揭穿', '原来', '揭露'] },
+  { name: '情感高点', keys: ['高潮', '爆发', '动情', '落泪'] },
+  { name: '收线', keys: ['收线', '了结', '了断', '兑现'] },
+  { name: '铺垫', keys: ['铺垫', '交代', '埋下'] },
+  { name: '过渡', keys: ['过渡', '承接', '衔接'] },
+]
+
+/** 世界观条目的细分类（AI 抽的时候就归类，这里只做显示与校正） */
+export const WORLD_KINDS = ['势力', '地点', '规则', '名词', '物品', '其他'] as const
+

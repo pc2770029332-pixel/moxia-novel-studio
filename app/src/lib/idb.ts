@@ -11,9 +11,24 @@ export type StoreName =
   | 'projects'
   | 'plans'
   | 'meta'
+  /* ★ v0.6.0 蒸馏参照库三张表 —— 见 types.ts 的 DistillJob / DistillChunk / DistillRef。
+     ⚠️ 参照库**不属于任何一本书**（没有 bookId），它是独立的一份资料。 */
+  | 'distills'
+  | 'distillChunks'
+  | 'distillRefs'
+  | 'distillAliases'
 
 const DB_NAME = 'moxia-db'
-const DB_VERSION = 3
+/**
+ * ★ 改这个数字之前先看这里（v0.6.0 从 3 升到 4）。
+ *
+ * 加表**只要**在 `upgrade()` 里多写一个 `if (!contains) createObjectStore(...)` 就够了 ——
+ * 老用户打开时版本号变大 → 触发 upgrade → 只补缺的那张表，**已有数据一条都不会动**。
+ *
+ * ⚠️ 但**备份导入导出那边必须同步改**（`store.ts` 的 `exportBackup` / `importBackup`），
+ * 漏了的话：新表里的数据不会被备份，而且老备份导入时因为缺字段会报错。
+ */
+const DB_VERSION = 4
 
 let dbPromise: Promise<IDBDatabase> | null = null
 
@@ -47,6 +62,24 @@ function upgrade(db: IDBDatabase): void {
   }
   if (!db.objectStoreNames.contains('meta')) {
     db.createObjectStore('meta', { keyPath: 'key' })
+  }
+  if (!db.objectStoreNames.contains('distills')) {
+    const store = db.createObjectStore('distills', { keyPath: 'id' })
+    store.createIndex('updatedAt', 'updatedAt')
+  }
+  if (!db.objectStoreNames.contains('distillChunks')) {
+    const store = db.createObjectStore('distillChunks', { keyPath: 'id' })
+    store.createIndex('distillId', 'distillId')
+  }
+  if (!db.objectStoreNames.contains('distillRefs')) {
+    const store = db.createObjectStore('distillRefs', { keyPath: 'id' })
+    store.createIndex('distillId', 'distillId')
+    /* 按「场景类型」查 —— 主笔要参考时就是靠它把相关的几条挑出来 */
+    store.createIndex('sceneType', 'sceneType')
+  }
+  if (!db.objectStoreNames.contains('distillAliases')) {
+    const store = db.createObjectStore('distillAliases', { keyPath: 'id' })
+    store.createIndex('distillId', 'distillId')
   }
 }
 

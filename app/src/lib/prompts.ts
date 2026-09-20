@@ -13,8 +13,10 @@
 
 import type { ChatMessage } from './ai'
 import { countChars } from './text'
-import type { Card, ChapterPlan, ProjectBrief, ProjectState } from './types'
+import type { Card, ChapterPlan, DistillRef, ProjectBrief, ProjectState } from './types'
 import { CARD_KIND_LABEL } from './types'
+/* ★ 参照库（蒸馏）的注入点。挑条目的规则全在那边，这边只负责拼进提示词 */
+import { buildReferenceBlock, pickRefs } from './distill/inject'
 
 /** 一次细纲跑几章 */
 export const DETAIL_BATCH = 3
@@ -341,6 +343,12 @@ export const DRAFT_LAYERS = [
   '上一章结尾',
   '未回收伏笔',
   '本章细纲',
+  /*
+   * ★ 第 8 层（v0.6.0 加）：从参照库里挑出来的写法参考。
+   * 只有领导**收下过**参照条目、而且这一章细纲跟它对得上时才有这一层；
+   * 没有的话这一段整个不出现（不留空壳，见 buildReferenceBlock）。
+   */
+  '写法参考',
   '写作要求',
 ] as const
 
@@ -563,11 +571,21 @@ export function buildDraftMessages(options: {
   previousText?: string
   /** 「退回重写」的一句话意见 */
   feedback?: string
+  /**
+   * 参照库里**已经收下**的条目（v0.6.0）。
+   *
+   * 传进来的是全部，具体用哪几条由 `pickRefs` 按本章细纲挑 ——
+   * 挑不出来的话这一层整个不出现。
+   */
+  references?: DistillRef[]
 }): ChatMessage[] {
   const { project, cards, plans, chapterNo, previousText = '', feedback } = options
   const targetWords = targetWordsOf(project)
   const plan = plans.find((item) => item.chapterNo === chapterNo)
   const tail = tailOf(previousText)
+  const referenceBlock = buildReferenceBlock(
+    pickRefs(options.references ?? [], plan?.outline ?? '')
+  )
 
   const user = `请写第 ${chapterNo} 章的正文。
 
@@ -586,7 +604,7 @@ ${foreshadowBlock(project, plans, chapterNo)}
 【本章细纲】
 ${plan?.outline.trim() || '（这一章还没有细纲，请照全书大纲和本卷规划自行安排）'}
 
-${writingRules(project, chapterNo, targetWords)}${feedbackBlock(feedback)}
+${referenceBlock}${writingRules(project, chapterNo, targetWords)}${feedbackBlock(feedback)}
 【怎么交稿】
 只输出第 ${chapterNo} 章的正文：第一行写章节标题（形如「第 ${chapterNo} 章 标题」），空一行，然后直接开始写。
 不要重复上面任何标记，不要分节，不要加说明或总结。`

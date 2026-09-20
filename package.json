@@ -1,6 +1,6 @@
 {
   "name": "moxia-android",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "墨匣的安卓壳（Capacitor）。webDir 指向 site/ —— 跟线上发布用的是同一份产物，改完代码跑 npm run pack 两边一起更新。",
   "scripts": {

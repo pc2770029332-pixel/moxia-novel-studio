@@ -29,9 +29,33 @@ export interface StreamOptions {
   continueFrom?: string
   /** 覆盖本次的输出上限 */
   maxTokens?: number
+  /**
+   * 覆盖本次的温度。
+   *
+   * 抽取类任务（蒸馏）要低温 —— 它干的是「从原文里挑东西」，
+   * 温度高了会开始「顺手润色」，抄出来的原文就不逐字了，引用校验全过不了。
+   */
+  temperature?: number
+  /**
+   * 让网关用 JSON 模式返回（`response_format: { type: 'json_object' }`）。
+   *
+   * ⚠️ **不少中转网关不认这个参数，会直接报 400。** 调用方必须准备好
+   * 「带它试一次 → 失败就去掉它再试一次」的降级路径（`lib/distill/extract.ts` 里就是这么做的）。
+   * 以前那个项目（`novelforge`）在这一点上踩过：网关不支持时只打了一条警告就返回空对象，
+   * **整块内容被静默丢弃**，几十万字跑完才发现什么都没抽到。
+   */
+  jsonMode?: boolean
 }
 
-export type AiErrorKind = 'config' | 'auth' | 'network' | 'server' | 'empty' | 'aborted'
+export type AiErrorKind =
+  | 'config'
+  | 'auth'
+  | 'network'
+  | 'server'
+  /** 请求参数被网关拒绝（400）。★ 蒸馏靠它判断「网关不认 JSON 模式」→ 去掉重试 */
+  | 'param'
+  | 'empty'
+  | 'aborted'
 
 export class AiError extends Error {
   kind: AiErrorKind
@@ -127,6 +151,15 @@ function explainStatus(status: number, detail: string): AiError {
   }
   if (status === 404) return new AiError('网关地址不对，检查一下「网关地址」有没有写错' + tail, 'config')
   if (status === 429) return new AiError('请求太频繁，被限流了，歇一会儿再试' + tail, 'server')
+  /*
+   * ★ 400 / 422 单独归一类（'param'），**别并进 'server'**。
+   * 蒸馏要靠它区分「网关不认 `response_format` 这种参数」和「网关自己挂了」：
+   * 前者去掉参数重试就能成，后者重试也是白搭。
+   * 更早的写法是统统归 'server'，结果只能靠错误文案里有没有「400」来猜 —— 太脆。
+   */
+  if (status === 400 || status === 422) {
+    return new AiError(`网关不接受这次请求的参数（${status}）${tail}`, 'param')
+  }
   if (status >= 500) return new AiError(`网关出错了（${status}）${tail}`, 'server')
   return new AiError(`请求失败（${status}）${tail}`, 'server')
 }
@@ -143,13 +176,14 @@ export async function chatStream(options: StreamOptions): Promise<string> {
   if (!config.apiKey.trim()) throw new AiError('还没填密钥，去设置里填一下', 'config')
   if (!model.trim()) throw new AiError('还没给这个环节指定模型，去设置里填一下', 'config')
 
-  const body = {
+  const body: Record<string, unknown> = {
     model,
     messages: continueFrom ? buildContinuation(messages, continueFrom) : messages,
-    temperature: config.temperature,
+    temperature: options.temperature ?? config.temperature,
     max_tokens: maxTokens ?? config.maxTokens,
     stream: true,
   }
+  if (options.jsonMode) body.response_format = { type: 'json_object' }
 
   const { signal, cleanup } = timeoutSignal(config.timeout, options.signal)
 

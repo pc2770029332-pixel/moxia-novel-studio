@@ -8,11 +8,12 @@ import { abortJob, continueJob, runJob } from '../../lib/runner'
 import { describeAiError } from '../../lib/ai'
 import { isAiReady, modelForRole, useAiConfig } from '../../lib/aiConfig'
 import { buildDraftMessages, draftShortfall, parseDraftOutput, targetWordsOf } from '../../lib/prompts'
+import { pickRefs } from '../../lib/distill/inject'
 import { judgeDraft } from '../../lib/scheduler'
 import { navigate } from '../../lib/router'
 import { countChars, errorMessage } from '../../lib/text'
 import { toast } from '../../lib/toast'
-import type { AiJob, Chapter } from '../../lib/types'
+import { DISTILL_REF_KIND_LABEL, type AiJob, type Chapter, type DistillRef } from '../../lib/types'
 import {
   AiNotice,
   AutoArea,
@@ -59,6 +60,8 @@ export function DraftRunner({ bookId }: { bookId: string }) {
   const [job, setJob] = useState<AiJob | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  /** 参照库里「已收下」的写法参考（见下面那个 effect 的说明） */
+  const [references, setReferences] = useState<DistillRef[]>([])
 
   const model = modelForRole(ai, 'writer')
   const hasOutline = Boolean(project?.outline.trim())
@@ -77,6 +80,28 @@ export function DraftRunner({ bookId }: { bookId: string }) {
     if (!ready) return
     void loadChapters()
   }, [ready, loadChapters])
+
+  /**
+   * 把参照库（「蒸馏」出来的写法参考）读进来。
+   *
+   * ★ 取的是 `listAcceptedRefs()`，**只有领导点过「收下」的条目**。
+   *   墨匣的铁律是「没点收下之前什么都不算数」，蒸馏出来的东西也一样 ——
+   *   没审过的条目要是偷偷进了提示词，主笔就会照着一段领导根本没见过、
+   *   可能还是 AI 编的原文去写。
+   *
+   * ★ 这一页**不写**参照库，只读。改条目在参照库的审核页里改，
+   *   所以这里读一次就够，不用订阅变化。
+   */
+  useEffect(() => {
+    if (!ready) return
+    let alive = true
+    void store.listAcceptedRefs().then((list) => {
+      if (alive) setReferences(list)
+    })
+    return () => {
+      alive = false
+    }
+  }, [ready])
 
   const targets = useMemo<DraftTarget[]>(
     () =>
@@ -146,6 +171,22 @@ export function DraftRunner({ bookId }: { bookId: string }) {
     return previous.content.trim() || previous.draft || ''
   }, [chapters, chapterNo])
 
+  /**
+   * 这一章实际会用到哪几条写法参考。
+   *
+   * ★ 算出来给领导看，**不是另算一份**：`run()` 里拼提示词走的是同一个
+   *   `pickRefs(…, current.outline)`，两边输入一样、`pickRefs` 又是纯函数，
+   *   所以这里显示的就是真喂进去的那几条。别在这儿自己加筛选条件，
+   *   不然显示的和实际用的就对不上了。
+   *
+   * ⚠️ 细纲在这一页是只读的（改细纲在「章节细纲」那一环），所以这一页停留期间
+   *    `outline` 不会变，算一次就够，不用担心「显示过时了」。
+   */
+  const usedRefs = useMemo(
+    () => pickRefs(references, current?.outline ?? ''),
+    [references, current?.outline]
+  )
+
   /* 不在跑也不在审的时候，框里显示的就是已经收下的那份 */
   useEffect(() => {
     if (phase !== 'idle') return
@@ -202,6 +243,9 @@ export function DraftRunner({ bookId }: { bookId: string }) {
       chapterNo,
       previousText,
       feedback: fb,
+      /* 参照库里挑出来的写法参考。挑不出来也没关系，`buildDraftMessages`
+         收到空数组时那一段整个不出现，提示词跟以前一模一样。 */
+      references,
     })
     setBusy(true)
     setError('')
@@ -404,6 +448,40 @@ export function DraftRunner({ bookId }: { bookId: string }) {
           </div>
         ) : null}
 
+        {/* ★ 「这一章会参考哪几段」——参照库真正兑现价值的地方，得让领导看得见。
+            跑的时候不显示：那一刻屏幕上该只有正在写的字。 */}
+        {current && phase !== 'running' && references.length > 0 ? (
+          usedRefs.length > 0 ? (
+            <details className="raw-box">
+              <summary>这一章会参考参照库里的 {usedRefs.length} 段写法</summary>
+              <div className="list">
+                {usedRefs.map((ref) => (
+                  <div key={ref.id} className="carditem">
+                    <div className="carditem__head">
+                      <div className="carditem__title">{ref.title || '（没有标题）'}</div>
+                      <span className="list__trail">{DISTILL_REF_KIND_LABEL[ref.kind]}</span>
+                    </div>
+                    {ref.craft ? <div className="carditem__body">{ref.craft}</div> : null}
+                    {ref.sceneType || ref.func ? (
+                      <div className="row__hint" style={{ marginTop: 6 }}>
+                        {[ref.sceneType, ref.func].filter(Boolean).join(' ｜ ')}
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+              <div className="hint-box" style={{ padding: '4px 2px' }}>
+                主笔只学它们的写法（节奏、用词、信息释放顺序），
+                不会把里面的人物、情节、设定搬进这一章。
+              </div>
+            </details>
+          ) : (
+            <div className="row__hint" style={{ padding: '0 2px 8px' }}>
+              参照库里有 {references.length} 条写法参考，但跟这一章的细纲都对不上，这一章不参考。
+            </div>
+          )
+        ) : null}
+
         {phase === 'running' ? <RunningBar count={countChars(live)} onStop={stop} /> : null}
 
         {wrongChapter ? (
@@ -469,6 +547,9 @@ export function DraftRunner({ bookId }: { bookId: string }) {
               <div className="ai-placeholder__hint">
                 点下面的「让主笔写第 {chapterNo} 章」，AI 会带上全书大纲、本卷规划、人物档案、
                 前情提要、上一章结尾和这一章的细纲，把这一章写出来。
+                {usedRefs.length > 0
+                  ? `另外还会带上参照库里挑出来的 ${usedRefs.length} 段写法参考。`
+                  : ''}
                 <br />
                 写好的只是初稿，要等「润色归档」点过头才会进正文。
               </div>

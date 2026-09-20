@@ -7,6 +7,10 @@ import { BookHome } from './pages/BookHome'
 import { BriefEditor } from './pages/BriefEditor'
 import { Ideate } from './pages/Ideate'
 import { StageRunner } from './pages/StageRunner'
+import { Library } from './pages/distill/Library'
+import { DistillImport } from './pages/distill/Import'
+import { DistillRun } from './pages/distill/Run'
+import { DistillReview } from './pages/distill/Review'
 import { useRoute } from './lib/router'
 import { applySettingsToDocument, initSettings, useSettings } from './lib/settings'
 import { initAiConfig } from './lib/aiConfig'
@@ -69,6 +73,11 @@ export default function App() {
       {route.name === 'write' ? (
         <Editor bookId={route.bookId} chapterId={route.chapterId} />
       ) : null}
+      {/* ★ 参照库（蒸馏）—— 和书架是两套独立的东西，见 lib/router.ts 的注释 */}
+      {route.name === 'library' ? <Library /> : null}
+      {route.name === 'distill-import' ? <DistillImport /> : null}
+      {route.name === 'distill-run' ? <DistillRun distillId={route.distillId} /> : null}
+      {route.name === 'distill-review' ? <DistillReview distillId={route.distillId} /> : null}
       {toastState ? (
         <div className="toast" key={toastState.id}>
           {toastState.text}

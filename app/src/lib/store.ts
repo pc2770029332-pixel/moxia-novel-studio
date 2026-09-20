@@ -1,24 +1,28 @@
 import * as idb from './idb'
+import { uid } from './id'
 import { countChars } from './text'
 import type {
   AiJob,
+  AliasCandidate,
   AppSettings,
   Book,
   Card,
   CardKind,
   Chapter,
   ChapterPlan,
+  DistillChunk,
+  DistillJob,
+  DistillRef,
   ProjectState,
   Volume,
 } from './types'
 import { DEFAULT_BRIEF, DEFAULT_PROJECT, DEFAULT_SETTINGS, planId } from './types'
 
-export function uid(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID()
-  }
-  return 'id-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
-}
+/**
+ * 生成不重复 id。实现在 `./id`，这里只是转出去 ——
+ * 老的引用（`import { uid } from './store'`）继续有效。
+ */
+export { uid }
 
 /* ---------------------------------------------------------------- 书 */
 
@@ -483,7 +487,35 @@ export interface BackupPayload {
   projects?: ProjectState[]
   /** v2 起才有：每章的细纲与连续性记忆 */
   plans?: ChapterPlan[]
+  /**
+   * ★ v3 起才有：蒸馏参照库。
+   *
+   * ⚠️ **这三个字段必须是可选的**。老备份（version 2）里没有它们，
+   * 如果写成必填，导入老备份时 `isBackup` 通不过、或者后面取到 `undefined` 崩掉。
+   * 当初加 `projects` / `plans` 时踩过同一个坑，别再来一次。
+   */
+  distills?: DistillJob[]
+  distillChunks?: DistillChunk[]
+  distillRefs?: DistillRef[]
+  aliases?: AliasCandidate[]
 }
+
+/** ★ 备份里会带上、也会被「覆盖导入」清掉的那几张表 */
+const BACKUP_BASE_STORES: idb.StoreName[] = [
+  'books',
+  'volumes',
+  'chapters',
+  'cards',
+  'jobs',
+  'projects',
+  'plans',
+]
+const DISTILL_STORES: idb.StoreName[] = [
+  'distills',
+  'distillChunks',
+  'distillRefs',
+  'distillAliases',
+]
 
 export async function exportBackup(): Promise<string> {
   const [books, volumes, chapters, cards, projects, plans] = await Promise.all([
@@ -494,9 +526,15 @@ export async function exportBackup(): Promise<string> {
     idb.getAll<ProjectState>('projects'),
     idb.getAll<ChapterPlan>('plans'),
   ])
+  const [distills, distillChunks, distillRefs, aliases] = await Promise.all([
+    idb.getAll<DistillJob>('distills'),
+    idb.getAll<DistillChunk>('distillChunks'),
+    idb.getAll<DistillRef>('distillRefs'),
+    idb.getAll<AliasCandidate>('distillAliases'),
+  ])
   const payload: BackupPayload = {
     app: 'moxia',
-    version: 2,
+    version: 3,
     exportedAt: new Date().toISOString(),
     books,
     volumes,
@@ -504,6 +542,10 @@ export async function exportBackup(): Promise<string> {
     cards,
     projects,
     plans,
+    distills,
+    distillChunks,
+    distillRefs,
+    aliases,
   }
   return JSON.stringify(payload, null, 2)
 }
@@ -535,8 +577,21 @@ export async function importBackup(json: string, mode: 'replace' | 'merge'): Pro
   const projects = Array.isArray(parsed.projects) ? parsed.projects : []
   const plans = Array.isArray(parsed.plans) ? parsed.plans : []
 
+  /*
+   * ★ 参照库单独处理（v0.6.0 加）。
+   *
+   * `hasDistill` 这个判断很要紧：**老备份（version 2）里根本没有参照库**。
+   * 如果不管三七二十一就把参照库清掉，用户拿一份旧备份来恢复，
+   * **辛苦蒸馏出来的资料就没了**（备份里没有可以还原的数据）。
+   * → 所以只有备份里**确实带**参照库数据时，才动那几张表。
+   */
+  const hasDistill =
+    Array.isArray(parsed.distills) ||
+    Array.isArray(parsed.distillRefs) ||
+    Array.isArray(parsed.distillChunks)
+
   if (mode === 'replace') {
-    await idb.wipe(['books', 'volumes', 'chapters', 'cards', 'jobs', 'projects', 'plans'])
+    await idb.wipe(hasDistill ? [...BACKUP_BASE_STORES, ...DISTILL_STORES] : BACKUP_BASE_STORES)
   } else {
     const existing = await listBooks()
     const existingIds = new Set(existing.map((b) => b.id))
@@ -552,6 +607,19 @@ export async function importBackup(json: string, mode: 'replace' | 'merge'): Pro
   if (cards.length > 0) await idb.putMany('cards', cards)
   if (projects.length > 0) await idb.putMany('projects', projects)
   if (plans.length > 0) await idb.putMany('plans', plans)
+
+  if (Array.isArray(parsed.distills) && parsed.distills.length > 0) {
+    await idb.putMany('distills', parsed.distills)
+  }
+  if (Array.isArray(parsed.distillChunks) && parsed.distillChunks.length > 0) {
+    await idb.putMany('distillChunks', parsed.distillChunks)
+  }
+  if (Array.isArray(parsed.distillRefs) && parsed.distillRefs.length > 0) {
+    await idb.putMany('distillRefs', parsed.distillRefs)
+  }
+  if (Array.isArray(parsed.aliases) && parsed.aliases.length > 0) {
+    await idb.putMany('distillAliases', parsed.aliases)
+  }
   return books.length
 }
 
@@ -646,4 +714,108 @@ export async function saveChapterMemory(
     memory,
     updatedAt: Date.now(),
   })
+}
+
+/* ------------------------------------------------------------ 蒸馏参照库 */
+
+/*
+ * ★ 参照库**不属于任何一本书** —— 所以这些函数都不带 `bookId`。
+ *
+ * 这是领导 2026-09-20 定下的关键设计：别人的书里的人物、设定**不能混进您新书的卡片**，
+ * 混进去就成了"套皮"（抄袭）。参照库独立存放，只能被"查阅"。
+ * 详见 `docs/v3-蒸馏方案.md` 的 1.1 与 §九。
+ */
+
+export async function listDistills(): Promise<DistillJob[]> {
+  const jobs = await idb.getAll<DistillJob>('distills')
+  return jobs.sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+export async function getDistill(id: string): Promise<DistillJob | undefined> {
+  return idb.getOne<DistillJob>('distills', id)
+}
+
+export async function saveDistill(job: DistillJob): Promise<void> {
+  await idb.putOne('distills', { ...job, updatedAt: Date.now() })
+}
+
+/** 删一份参照库（连带它的块、参照条目、别名候选） */
+export async function deleteDistill(id: string): Promise<void> {
+  const [chunks, refs, aliases] = await Promise.all([
+    idb.getAllBy<DistillChunk>('distillChunks', 'distillId', id),
+    idb.getAllBy<DistillRef>('distillRefs', 'distillId', id),
+    idb.getAllBy<AliasCandidate>('distillAliases', 'distillId', id),
+  ])
+  await idb.delMany('distillChunks', chunks.map((c) => c.id))
+  await idb.delMany('distillRefs', refs.map((r) => r.id))
+  await idb.delMany('distillAliases', aliases.map((a) => a.id))
+  await idb.delOne('distills', id)
+}
+
+export function distillChunkId(distillId: string, idx: number): string {
+  return `${distillId}#${idx}`
+}
+
+export async function listDistillChunks(distillId: string): Promise<DistillChunk[]> {
+  const chunks = await idb.getAllBy<DistillChunk>('distillChunks', 'distillId', distillId)
+  return chunks.sort((a, b) => a.idx - b.idx)
+}
+
+export async function getDistillChunk(
+  distillId: string,
+  idx: number
+): Promise<DistillChunk | undefined> {
+  return idb.getOne<DistillChunk>('distillChunks', distillChunkId(distillId, idx))
+}
+
+export async function saveDistillChunk(chunk: DistillChunk): Promise<void> {
+  await idb.putOne('distillChunks', { ...chunk, updatedAt: Date.now() })
+}
+
+/** 一次落一批块（切完块之后用，比一块一块存快得多） */
+export async function saveDistillChunks(chunks: DistillChunk[]): Promise<void> {
+  if (chunks.length === 0) return
+  await idb.putMany('distillChunks', chunks)
+}
+
+export async function listDistillRefs(distillId: string): Promise<DistillRef[]> {
+  return idb.getAllBy<DistillRef>('distillRefs', 'distillId', distillId)
+}
+
+export async function saveDistillRef(ref: DistillRef): Promise<void> {
+  await idb.putOne('distillRefs', { ...ref, updatedAt: Date.now() })
+}
+
+export async function saveDistillRefs(refs: DistillRef[]): Promise<void> {
+  if (refs.length === 0) return
+  await idb.putMany('distillRefs', refs)
+}
+
+export async function deleteDistillRef(id: string): Promise<void> {
+  await idb.delOne('distillRefs', id)
+}
+
+/**
+ * ★ 主笔要参考时取的那一份：**所有参照库里、已经被领导收下的条目**。
+ *
+ * 只取 `acceptedAt` 有值的 —— 没点「收下」的不算数（墨匣铁律）。
+ * 至于「哪些能进提示词」，由 `lib/distill/inject.ts` 按 `borrow` 再筛一遍
+ * （D/E 级永远不进）。
+ */
+export async function listAcceptedRefs(): Promise<DistillRef[]> {
+  const all = await idb.getAll<DistillRef>('distillRefs')
+  return all.filter((ref) => Boolean(ref.acceptedAt))
+}
+
+export async function listAliasCandidates(distillId: string): Promise<AliasCandidate[]> {
+  return idb.getAllBy<AliasCandidate>('distillAliases', 'distillId', distillId)
+}
+
+export async function saveAliasCandidate(candidate: AliasCandidate): Promise<void> {
+  await idb.putOne('distillAliases', { ...candidate, updatedAt: Date.now() })
+}
+
+export async function saveAliasCandidates(candidates: AliasCandidate[]): Promise<void> {
+  if (candidates.length === 0) return
+  await idb.putMany('distillAliases', candidates)
 }

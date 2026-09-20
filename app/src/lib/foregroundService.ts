@@ -67,9 +67,11 @@ const CHANNEL_DESCRIPTION = '显示墨匣正在写作的进度'
 /** `Importance.Low` —— 挂着不响，只在通知栏静静地显示进度 */
 const CHANNEL_IMPORTANCE_LOW = 2
 
-const TITLE = '墨匣正在写作'
+/** 通知栏标题。写正文和蒸馏参照库是两件事，标题要说清是哪件 */
+const TITLE_WRITING = '墨匣正在写作'
 
 let text = '正在写作，切到别的应用也会继续。'
+let title = TITLE_WRITING
 let running = false
 let channelReady = false
 let askedPermission = false
@@ -116,7 +118,7 @@ async function ensurePermission(p: ForegroundServicePlugin): Promise<void> {
 function options(silent: boolean): NotificationOptions {
   return {
     id: NOTIFICATION_ID,
-    title: TITLE,
+    title,
     body: text,
     smallIcon: SMALL_ICON,
     silent,
@@ -180,10 +182,25 @@ export function setForegroundText(next: string): void {
   void p.updateForegroundService(options(true)).catch(() => undefined)
 }
 
+/**
+ * 换通知栏标题（比如蒸馏时说「墨匣正在整理参考书」）。
+ *
+ * 服务没在跑的时候只记下来，等真开起来时用最新的那个 —— 跟 `setForegroundText` 一个路子。
+ */
+export function setForegroundTitle(next: string): void {
+  if (!next || next === title) return
+  title = next
+  if (!running) return
+  const p = plugin()
+  if (!p) return
+  void p.updateForegroundService(options(true)).catch(() => undefined)
+}
+
 /** 测试用：把内部状态清干净，免得用例之间互相影响 */
 export function __resetForegroundServiceForTest(): void {
   holder.reset()
   text = '正在写作，切到别的应用也会继续。'
+  title = TITLE_WRITING
   running = false
   channelReady = false
   askedPermission = false

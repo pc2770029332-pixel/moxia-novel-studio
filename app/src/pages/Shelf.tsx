@@ -8,6 +8,7 @@ import {
   type SheetItem,
 } from '../components/ui'
 import {
+  IconBook,
   IconCards,
   IconDownload,
   IconGear,
@@ -204,14 +205,30 @@ export function Shelf() {
         title="墨匣"
         subtitle={books.length > 0 ? `书架上有 ${books.length} 部作品` : '你的小说创作台'}
         right={
-          <button
-            type="button"
-            className="iconbtn"
-            aria-label="设置"
-            onClick={() => navigate({ name: 'settings' })}
-          >
-            <IconGear size={20} />
-          </button>
+          <>
+            {/*
+              ★ 「参照库」入口放这儿（不放右下角那个「＋」旁边）。
+              那个「＋」是「新建作品」，是本页的主动作；
+              参照库是另一件事（从别人的书里学写法），别跟新建混在一起让人点错。
+              ⚠️ `verify_mobile.mjs` 点过书详情页的 `.bottom-bar .btn`，跟这里无关，但别乱挪主按钮。
+            */}
+            <button
+              type="button"
+              className="iconbtn"
+              aria-label="参照库"
+              onClick={() => navigate({ name: 'library' })}
+            >
+              <IconBook size={20} />
+            </button>
+            <button
+              type="button"
+              className="iconbtn"
+              aria-label="设置"
+              onClick={() => navigate({ name: 'settings' })}
+            >
+              <IconGear size={20} />
+            </button>
+          </>
         }
       />
 

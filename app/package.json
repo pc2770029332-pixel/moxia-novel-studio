@@ -1,7 +1,7 @@
 {
   "name": "moxia",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "墨匣 · 手机上的小说创作台",
   "type": "module",
   "scripts": {
@@ -13,6 +13,7 @@
     "verify:ai": "node tools/verify_ai.mjs",
     "verify:ideate": "node tools/verify_ideate.mjs",
     "verify:stage": "node tools/verify_stage.mjs",
+    "verify:distill": "node tools/verify_distill.mjs",
     "verify:live": "node tools/verify_live.mjs",
     "test:prompts": "rolldown tools/probe_prompts.ts -f esm -p node -o /tmp/moxia-prompts.mjs && node /tmp/moxia-prompts.mjs",
     "test:native": "rolldown tools/probe_native.ts -f esm -p node -o /tmp/moxia-native.mjs && node /tmp/moxia-native.mjs",
