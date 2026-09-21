@@ -33,7 +33,7 @@ import type {
   RawWorld,
 } from '../types'
 import { BORROW_LEVELS, BORROW_OF_KIND } from '../types'
-import { normalizeText, parseLooseJson } from './extract'
+import { keyOf, parseLooseJson } from './extract'
 
 /* ------------------------------------------------------------------ 中间态 */
 
@@ -76,11 +76,6 @@ export function canInject(ref: { kind: DistillRefKind; craft: string }): boolean
 
 /* ------------------------------------------------------- 确定性合并（保底） */
 
-/** 合并用的归一化键：去掉空白和标点，只留字。这样「林 砚」和「林砚」算同一条 */
-function keyOf(text: string): string {
-  return normalizeText(text).replace(/[^\p{Script=Han}\p{L}\p{N}]/gu, '').toLowerCase()
-}
-
 function pushUnique(target: string[], items: string[]): void {
   for (const item of items) {
     const text = item.trim()
@@ -105,6 +100,36 @@ function clip(text: string, max: number): string {
 }
 
 /* ---- 各类素材 → 参照条目 ---- */
+
+/**
+ * 一条参照的「去重键」。
+ *
+ * 两个地方要用，而且**必须一致**：
+ *
+ * 1. `mergeDeterministic` 里判断两条抽出来的素材是不是同一条；
+ * 2. `rebuildRefs` 重建参照库时，判断新候选是不是跟「领导亲手改过的那条」重复。
+ *    两边写法不一致的话，重建之后库里会出现两条一样的 ——
+ *    一条是他改过的、一条是新抽的，他改了半天等于白改。
+ *
+ * ⚠️ 场景范文按**整段原文**去重（重叠切块时同一段会被抽两遍）。
+ * ⚠️ 情节节点只能按标题去重（`summary` 已经被截到 24 字）。
+ *    也就是说开头 24 字一样的两条会被当成一条 —— 这是有意的：
+ *    两条标题一模一样的事件在界面上本来就分不出来，并掉比留着两份好。
+ */
+export function draftKey(draft: {
+  kind: DistillRefKind
+  title: string
+  body: string
+  causal: { behavior: string; why: string } | null
+}): string {
+  if (draft.kind === 'character') return 'c:' + keyOf(draft.title)
+  if (draft.kind === 'world') return 'w:' + keyOf(draft.title)
+  if (draft.kind === 'scene') return 's:' + keyOf(draft.body).slice(0, 120)
+  if (draft.kind === 'causal') {
+    return 'u:' + keyOf((draft.causal?.behavior ?? '') + (draft.causal?.why ?? ''))
+  }
+  return 'e:' + keyOf(draft.title)
+}
 
 function characterDraft(item: RawCharacter, where: ChunkPayload): RefDraft {
   return {
@@ -293,20 +318,24 @@ export function mergeDeterministic(chunks: ChunkPayload[]): RefDraft[] {
 
   for (const where of chunks) {
     for (const item of where.payload.characters) {
-      add(characterDraft(item, where), 'c:' + keyOf(item.name))
+      const draft = characterDraft(item, where)
+      add(draft, draftKey(draft))
     }
     for (const item of where.payload.world) {
-      add(worldDraft(item, where), 'w:' + keyOf(item.item))
+      const draft = worldDraft(item, where)
+      add(draft, draftKey(draft))
     }
     for (const item of where.payload.scenes) {
-      /* 场景按整段原文去重（重叠切块时同一段会被抽两遍） */
-      add(sceneDraft(item, where), 's:' + keyOf(item.excerpt).slice(0, 120))
+      const draft = sceneDraft(item, where)
+      add(draft, draftKey(draft))
     }
     for (const item of where.payload.causals) {
-      add(causalDraft(item, where), 'u:' + keyOf(item.behavior + item.why))
+      const draft = causalDraft(item, where)
+      add(draft, draftKey(draft))
     }
     for (const item of where.payload.events) {
-      add(eventDraft(item, where), 'e:' + keyOf(item.summary))
+      const draft = eventDraft(item, where)
+      add(draft, draftKey(draft))
     }
   }
 
@@ -719,19 +748,31 @@ export async function distillStructures(options: StructureOptions): Promise<Stru
  * 而参照库里少了谁、多了谁，他**很难发现**（不像正文里一眼就看出来人不对）。
  * 所以规则是「宁可多提候选，绝不自动合」。
  *
+ * ★ 返回的是**被并掉的那些条目本身**，不是 id —— 因为调用方要给它们打
+ * `absorbedInto` 标记**留在库里**（不是删掉），这样领导后悔了还能拆开。
+ * 早先的写法是直接 `deleteDistillRef`，点错一次就找不回来了。
+ *
+ * ★ **并出来的那一条拿一个全新的 id，原来那几条一条都不动、全部标成「被吸收」。**
+ * 早先的写法是让并出来的那条沿用第一条的 id（等于就地改写第一条），
+ * 那样「拆开」就没法还原第一条了 —— 它的原内容已经被覆盖掉了。
+ * 现在原样的条目一直都在，拆开就是把它们放回来。
+ *
  * 返回 null 表示这几个名字在库里凑不齐两条（可能已经被并过了），界面按「没事发生」处理。
  */
 export function mergeRefsByAlias(
   refs: DistillRef[],
   names: string[]
-): { merged: DistillRef; absorbed: string[] } | null {
+): { merged: DistillRef; absorbed: DistillRef[] } | null {
   const wanted = new Set(names.map((name) => keyOf(name)))
-  const hits = refs.filter((ref) => ref.kind === 'character' && wanted.has(keyOf(ref.title)))
+  const hits = refs.filter(
+    (ref) => ref.kind === 'character' && !ref.absorbedInto && wanted.has(keyOf(ref.title))
+  )
   if (hits.length < 2) return null
 
   const [first, ...rest] = hits
   const base: DistillRef = {
     ...first,
+    id: uid(),
     alias: [...first.alias],
     sources: [...first.sources],
     mergedFrom: [...first.mergedFrom],
@@ -745,7 +786,26 @@ export function mergeRefsByAlias(
   pushUnique(base.alias, names)
   base.updatedAt = Date.now()
 
-  return { merged: base, absorbed: rest.map((ref) => ref.id) }
+  return { merged: base, absorbed: hits }
+}
+
+/**
+ * 把一次归并**拆回去**：并出来的那条删掉，被吸收的那几条原样还回来。
+ *
+ * ★ 只有「领导亲手点过合并」的那种才拆得开 —— 拆的时候把被吸收条目的
+ * `absorbedInto` 清掉就还原了。**它们的内容一直没被动过**（我们从来没删、也没改），
+ * 所以还原出来的就是原样，不需要另存备份。
+ */
+export function unmergeAlias(refs: DistillRef[], mergedRefId: string): DistillRef[] {
+  const now = Date.now()
+  return refs
+    .filter((ref) => ref.id !== mergedRefId)
+    .map((ref) => {
+      if (ref.absorbedInto !== mergedRefId) return ref
+      const next = { ...ref, updatedAt: now }
+      delete next.absorbedInto
+      return next
+    })
 }
 
 export function toRefs(distillId: string, drafts: RefDraft[]): DistillRef[] {

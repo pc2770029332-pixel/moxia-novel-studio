@@ -9,8 +9,8 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         // 版本号跟着墨匣的版本走：versionName 显示给人看，versionCode 必须是整数且只增不减。
         // 约定：0.3.16 → 316（主*10000 + 次*100 + 修订），以后按这个换算。
-        versionCode 600
-        versionName "0.6.0"
+        versionCode 700
+        versionName "0.7.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

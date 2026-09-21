@@ -28,6 +28,14 @@ import { canInject } from './merge'
 export const MAX_INJECT_REFS = 3
 /** 注入内容的总字数上限 */
 export const MAX_INJECT_CHARS = 2400
+/**
+ * 手动挂靠最多能挑几条。
+ *
+ * 比自动匹配的 3 条宽，因为是他自己挑的、他知道自己在干什么。
+ * 但也不能不限 —— 挑 20 条进去，主笔的注意力被分散，写出来反而更差，
+ * 而且真金白银按 token 算钱。6 条是个「够用且不至于失控」的数。
+ */
+export const MAX_MANUAL_REFS = 6
 
 export interface AxisHit {
   /** 细纲里认出来的场面类型 */
@@ -102,8 +110,11 @@ export function pickRefs(
   const axes = detectAxes(outline)
 
   const ranked = refs
-    /* ★ 两道闸门：必须已收下、必须允许注入（A/B/C，且场景范文要带「好在哪」） */
-    .filter((ref) => Boolean(ref.acceptedAt) && canInject(ref))
+    /* ★ 三道闸门：必须已收下、允许注入（A/B/C，且场景范文要带「好在哪」）、
+       而且不是「被别名并掉的」（那种的内容已经并进留下的那条了，再喂一遍是重复）。
+       `listAcceptedRefs()` 里已经排过一次，这里再卡一道 —— 跟「必须已收下」同理：
+       防止将来别处写代码时忘了这个前提。 */
+    .filter((ref) => Boolean(ref.acceptedAt) && !ref.absorbedInto && canInject(ref))
     .map((ref) => ({ ref, score: scoreRef(ref, axes, outline) }))
     .filter((item) => item.score > 0)
     .sort((a, b) => b.score - a.score)
@@ -118,6 +129,62 @@ export function pickRefs(
     used += size
   }
   return picked
+}
+
+/** 这一章最后到底参考哪几条，以及是自动挑的还是他指定的 */
+export interface ResolvedRefs {
+  refs: DistillRef[]
+  /** true = 用的是「手动挂靠」的那几条，不是自动匹配 */
+  manual: boolean
+  /** 他挑的里面有几条这次用不上（被删了 / 没收下 / 是 D·E 级 / 超字数） */
+  droppedPins: number
+}
+
+/**
+ * ★ 定下「这一章参考哪几条」—— 自动匹配和手动挂靠的**唯一出口**。
+ *
+ * 有手动挂靠就**完全按他挑的来**（`manual: true`），一条自动匹配的都不掺。
+ * 他既然亲手挑了，再悄悄加两条进去，他就没法通过「我挑了什么」预测
+ * 「主笔看到了什么」—— 那这个功能就白做了。
+ *
+ * ⚠️ 手动挂靠**也要过红线**：没点收下的、D/E 级的、被别名并掉的，一律不给进。
+ *    不能因为「是他亲手挑的」就放行 —— 他挑的时候可能还没意识到那一条是 E 级。
+ *    被挡下来的记进 `droppedPins`，界面上要告诉他，不能悄悄吞掉。
+ */
+export function resolveRefs(
+  refs: DistillRef[],
+  outline: string,
+  pinned: string[],
+  options: { maxChars?: number } = {}
+): ResolvedRefs {
+  if (pinned.length === 0) return { refs: pickRefs(refs, outline), manual: false, droppedPins: 0 }
+
+  const maxChars = options.maxChars ?? MAX_INJECT_CHARS
+  const byId = new Map(refs.map((ref) => [ref.id, ref]))
+  const picked: DistillRef[] = []
+  let used = 0
+  let droppedPins = 0
+
+  for (const id of pinned) {
+    const ref = byId.get(id)
+    if (!ref || !ref.acceptedAt || ref.absorbedInto || !canInject(ref)) {
+      droppedPins += 1
+      continue
+    }
+    if (picked.length >= MAX_MANUAL_REFS) {
+      droppedPins += 1
+      continue
+    }
+    const size = sizeOf(ref)
+    if (used + size > maxChars) {
+      droppedPins += 1
+      continue
+    }
+    picked.push(ref)
+    used += size
+  }
+
+  return { refs: picked, manual: true, droppedPins }
 }
 
 /* ------------------------------------------------------------------ 拼提示词 */

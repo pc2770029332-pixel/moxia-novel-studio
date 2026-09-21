@@ -453,7 +453,12 @@ export function normalizePayload(json: unknown): DistillChunkPayload {
   return { characters, world, scenes, causals, events }
 }
 
-/* ------------------------------------------------------------ 引用校验 */
+/* ------------------------------------------------- 归一化、去重键、引用校验 */
+
+/** 比对用的归一化键：去掉空白和标点，只留字。这样「林 砚」和「林砚」算同一条 */
+export function keyOf(text: string): string {
+  return normalizeText(text).replace(/[^\p{Script=Han}\p{L}\p{N}]/gu, '').toLowerCase()
+}
 
 /**
  * 比对前先把两边「压平」：去掉空白，把各种引号/破折号/省略号统一成同一个字符。
@@ -464,24 +469,97 @@ export function normalizePayload(json: unknown): DistillChunkPayload {
  *
  * ⚠️ 但**不能把所有标点都删掉** —— 那样匹配会松到「编的也能蒙混过关」。
  * 只统一写法，不取消标点。
+ *
+ * ⚠️ 这里是**逐字符**实现（原来是一串 `.replace`）。改成逐字符是为了
+ * `flattenText` 能顺带记下「归一化后的第 i 个字，来自原文的第几个字」——
+ * 界面上要把引用句在原文里高亮出来，没有这个对照表就只能靠猜。
+ * 两边的输出必须**逐字一致**，单测里有一条专门盯着这件事（`normalizeText` vs `flattenText`）。
  */
+const NORM_MAP: Record<string, string> = (() => {
+  const map: Record<string, string> = {}
+  const put = (chars: string, to: string) => {
+    for (const ch of chars) map[ch] = to
+  }
+  put('“”„‟「」『』＂', '"')
+  put('‘’‚‛＇', "'")
+  put('—–―─━', '-')
+  put('。．', '.')
+  put('，､', ',')
+  put('：', ':')
+  put('；', ';')
+  put('！', '!')
+  put('？', '?')
+  put('（', '(')
+  put('）', ')')
+  put('《', '<')
+  put('》', '>')
+  return map
+})()
+
+const ELLIPSIS = '…'
+
+/** 单字符归一化。空串表示这个字符在归一化文本里不占位置 */
+function normChar(ch: string): string {
+  if (/\s/.test(ch)) return ''
+  if (ch === ELLIPSIS) return '...'
+  return NORM_MAP[ch] ?? ch
+}
+
 export function normalizeText(text: string): string {
-  return text
-    .replace(/\s+/g, '')
-    .replace(/[“”„‟「」『』＂]/g, '"')
-    .replace(/[‘’‚‛＇]/g, "'")
-    .replace(/[—–―─━]/g, '-')
-    .replace(/…+/g, '...')
-    .replace(/[。．]/g, '.')
-    .replace(/[，､]/g, ',')
-    .replace(/[：]/g, ':')
-    .replace(/[；]/g, ';')
-    .replace(/[！]/g, '!')
-    .replace(/[？]/g, '?')
-    .replace(/[（]/g, '(')
-    .replace(/[）]/g, ')')
-    .replace(/[《]/g, '<')
-    .replace(/[》]/g, '>')
+  let out = ''
+  let lastWasEllipsis = false
+  for (const ch of text) {
+    if (ch === ELLIPSIS) {
+      /* 连续的一串「……」只算一个省略号 —— 跟原来 `/…+/g` 的行为一致 */
+      if (!lastWasEllipsis) out += '...'
+      lastWasEllipsis = true
+      continue
+    }
+    lastWasEllipsis = false
+    out += normChar(ch)
+  }
+  return out
+}
+
+/** 归一化后的文本 + 「第 i 个字来自原文的第几个字」的对照表 */
+export interface FlatText {
+  norm: string
+  /** `map[i]` = 归一化文本第 i 个字符在原文里的起始下标 */
+  map: number[]
+}
+
+/**
+ * 把原文压平，同时记下每个字原来的位置。
+ *
+ * 用途只有一个：**在原文里把引用句高亮出来**（审核页点条目能看见出处）。
+ * 直接用 `indexOf` 找不到（模型抄的时候标点常被换过），必须走归一化；
+ * 而归一化会挪动位置，所以要这张对照表才能换算回原文的下标。
+ */
+export function flattenText(source: string): FlatText {
+  let norm = ''
+  const map: number[] = []
+  let at = 0
+  let lastWasEllipsis = false
+
+  for (const ch of source) {
+    const start = at
+    at += ch.length
+    if (ch === ELLIPSIS) {
+      if (!lastWasEllipsis) {
+        norm += '...'
+        map.push(start, start, start)
+      }
+      lastWasEllipsis = true
+      continue
+    }
+    lastWasEllipsis = false
+    const piece = normChar(ch)
+    if (!piece) continue
+    norm += piece
+    for (let i = 0; i < piece.length; i += 1) map.push(start)
+  }
+
+  return { norm, map }
 }
 
 /** 长引用放宽时，用来验证的连续片段长度 */
@@ -489,25 +567,76 @@ const PROBE_LEN = 50
 /** 长引用放宽时，片段的取样步长 */
 const PROBE_STEP = 20
 
+/** 引用在原文里的位置（原文下标，左闭右开） */
+export interface QuoteRange {
+  start: number
+  end: number
+}
+
+/**
+ * 拿来匹配的几个版本。
+ *
+ * ★ 为什么要处理末尾的省略号：条目里存的出处引用是**截断过的**
+ *   （`merge.ts` 的 `clip(…, 60)`，末尾补一个「…」表示「后面还有」）。
+ *   拿带省略号的整句去原文里找，**永远找不到** —— 原文里当然没有那个省略号。
+ *   表现就是：界面上每一条场景范文的出处都显示「没在原文里找到位置」，
+ *   而它其实是老老实实从原文抄下来的。所以要把省略号去掉再试一次。
+ */
+function needlesOf(normalized: string): string[] {
+  const list = [normalized]
+  if (normalized.endsWith('...')) list.push(normalized.slice(0, -3))
+  return list.filter((item) => item.length > 0)
+}
+
+/**
+ * 这句引用在原文的**哪一段**。
+ *
+ * 短引用（10~30 字）要求整句逐字对上；长引用（≥80 字，主要是场景范文的 excerpt）
+ * 放宽成「里面有连续 50 字能对上就算」，允许模型在长片段里手误一两个字 ——
+ * 但绝不允许整段是编的。
+ *
+ * 返回 null 表示找不到。`locate()` 就是它的一层壳，
+ * 这样「算不算对得上」和「在哪儿」永远是同一个判断。
+ */
+export function locateRange(source: string, quote: string): QuoteRange | null {
+  if (!source || !quote) return null
+
+  /* 先试最省事的：原文里就有这句原话 */
+  const exact = source.indexOf(quote)
+  if (exact >= 0) return { start: exact, end: exact + quote.length }
+
+  const q = normalizeText(quote)
+  if (!q) return null
+  const flat = flattenText(source)
+  if (!flat.norm) return null
+
+  const needles = needlesOf(q)
+
+  for (const needle of needles) {
+    const hit = flat.norm.indexOf(needle)
+    if (hit >= 0) return { start: flat.map[hit], end: flat.map[hit + needle.length - 1] + 1 }
+  }
+
+  /* 长引用放宽：只要里面有连续 50 字能对上就算（用最长的那版去找） */
+  const longest = needles.reduce((a, b) => (b.length > a.length ? b : a))
+  if (longest.length >= PROBE_LEN * 1.6) {
+    for (let i = 0; i + PROBE_LEN <= longest.length; i += PROBE_STEP) {
+      const at = flat.norm.indexOf(longest.slice(i, i + PROBE_LEN))
+      if (at >= 0) return { start: flat.map[at], end: flat.map[at + PROBE_LEN - 1] + 1 }
+    }
+  }
+
+  return null
+}
+
 /**
  * 这句引用在原文里找得到吗。
  *
- * 短引用（10~30 字）要求**整句逐字对上**。
- * 长引用（≥80 字，主要是场景范文的 excerpt）放宽一点：只要里面有**连续 50 字**能对上就算，
- * 允许模型在长片段里手误一两个字 —— 但绝不允许整段是编的。
+ * ★ 直接走 `locateRange` —— **别在这里另写一套匹配**。
+ * 两边写法一旦不一致，就会出现「校验说有、高亮说找不到」这种自相矛盾的界面。
  */
 export function locate(source: string, quote: string): boolean {
-  const q = normalizeText(quote)
-  if (!q) return false
-  const s = normalizeText(source)
-  if (!s) return false
-  if (s.includes(q)) return true
-  if (q.length >= PROBE_LEN * 1.6) {
-    for (let i = 0; i + PROBE_LEN <= q.length; i += PROBE_STEP) {
-      if (s.includes(q.slice(i, i + PROBE_LEN))) return true
-    }
-  }
-  return false
+  return locateRange(source, quote) !== null
 }
 
 export interface VerifyResult {
@@ -565,6 +694,84 @@ export function verifyPayload(payload: DistillChunkPayload, source: string): Ver
 }
 
 /* -------------------------------------------------------------- 抽取主流程 */
+
+/* ------------------------------------------------------------ 两遍取并集 */
+
+/**
+ * 把两条同类素材并起来：**字段缺的补上，列表合并去重**。
+ *
+ * 场景：同一块抽了两遍，第一遍抽到「老周 话少」，第二遍抽到「老周 记性好、守了十年门」。
+ * 两条说的是同一个人，直接丢掉一条就白抽了第二遍 —— 要把两边的信息合起来。
+ */
+function fillMissing<T extends object>(base: T, other: T): T {
+  const out: Record<string, unknown> = { ...(base as Record<string, unknown>) }
+  for (const [field, value] of Object.entries(other as Record<string, unknown>)) {
+    const current = out[field]
+    if (Array.isArray(current) && Array.isArray(value)) {
+      const list = [...current]
+      for (const one of value) {
+        if (typeof one === 'string' && one.trim() && !list.includes(one)) list.push(one)
+      }
+      out[field] = list
+      continue
+    }
+    if (typeof value === 'string' && value.trim() && !(typeof current === 'string' && current.trim())) {
+      out[field] = value
+    }
+  }
+  return out as T
+}
+
+function unionBy<T extends object>(
+  a: T[],
+  b: T[],
+  keyOfItem: (item: T) => string
+): T[] {
+  const out: T[] = []
+  const seen = new Map<string, number>()
+
+  const put = (item: T) => {
+    const key = keyOfItem(item)
+    if (!key) {
+      out.push(item)
+      return
+    }
+    const found = seen.get(key)
+    if (found === undefined) {
+      seen.set(key, out.length)
+      out.push(item)
+      return
+    }
+    out[found] = fillMissing(out[found], item)
+  }
+
+  for (const item of a) put(item)
+  for (const item of b) put(item)
+  return out
+}
+
+/**
+ * ★ 「精」档用：把两遍抽取的结果并起来。
+ *
+ * 为什么要这么干：模型抽东西是**有遗漏的**（同一块换个时候问它，它会漏掉另一条），
+ * 而漏掉的往往就是「这段好在哪」这种最值钱的东西。跑两遍取并集，
+ * 是最省事的补漏办法 —— 代价就是这一块花两次钱。
+ *
+ * ⚠️ 去重只按「是不是同一条」判断，**不做语义判断**（那是 AI 合并那一步的事）。
+ * 这里宁可贵一点、也不要为了省几条把不同的东西合掉。
+ */
+export function unionPayload(
+  a: DistillChunkPayload,
+  b: DistillChunkPayload
+): DistillChunkPayload {
+  return {
+    characters: unionBy(a.characters, b.characters, (item) => keyOf(item.name)),
+    world: unionBy(a.world, b.world, (item) => keyOf(item.item)),
+    scenes: unionBy(a.scenes, b.scenes, (item) => keyOf(item.excerpt).slice(0, 120)),
+    causals: unionBy(a.causals, b.causals, (item) => keyOf(item.behavior + item.why)),
+    events: unionBy(a.events, b.events, (item) => keyOf(item.summary)),
+  }
+}
 
 export interface ExtractOutcome {
   payload: DistillChunkPayload
@@ -633,9 +840,7 @@ function sleep(ms: number): Promise<void> {
  * 不重试的情况：用户点了停止（`aborted`）、密钥不对（`auth`）、配置不全（`config`）。
  * 这三种重试多少次都一样，只会白烧额度。
  */
-export async function extractWithRetry(
-  input: ExtractInput
-): Promise<ExtractOutcome & { attempts: number }> {
+async function extractOnce(input: ExtractInput): Promise<ExtractOutcome & { attempts: number }> {
   let last: unknown = null
 
   for (let round = 0; round < EXTRACT_ATTEMPTS; round += 1) {
@@ -653,4 +858,48 @@ export async function extractWithRetry(
   }
 
   throw last instanceof Error ? last : new AiError('这块没能抽出来', 'server')
+}
+
+/**
+ * 抽一块，可以抽两遍。
+ *
+ * ★ `passes = 2` 是「精」档：**同一块问两次，再把两次的结果并起来**。
+ * 模型抽东西天生有遗漏，同一段问两遍它会漏掉不同的东西，并集能补回来一些。
+ *
+ * ⚠️ 三条必须守住的：
+ *
+ * 1. **第二遍失败不算这一块失败。** 第二遍是「补漏」，是加分项 ——
+ *    因为第二遍网关抽风就把第一遍的成果也一起丢掉，是纯亏。
+ * 2. **停止/密钥错/配置错要立刻抛**，不能吞。吞掉的话领导按了「暂停」，
+ *    第二遍还在后台悄悄跑，等于暂停没生效。
+ * 3. **两遍的原始返回都留着**（拼在一起）。出了怪事要能翻回去看是哪一遍抽歪了。
+ */
+export async function extractWithRetry(
+  input: ExtractInput,
+  passes = 1
+): Promise<ExtractOutcome & { attempts: number }> {
+  const first = await extractOnce(input)
+  if (passes < 2) return first
+
+  let second: (ExtractOutcome & { attempts: number }) | null = null
+  try {
+    second = await extractOnce(input)
+  } catch (error) {
+    if (
+      error instanceof AiError &&
+      (error.kind === 'aborted' || error.kind === 'auth' || error.kind === 'config')
+    ) {
+      throw error
+    }
+    second = null
+  }
+
+  if (!second) return first
+
+  return {
+    payload: unionPayload(first.payload, second.payload),
+    raw: `${first.raw}\n\n===== 第二遍 =====\n\n${second.raw}`,
+    dropped: first.dropped + second.dropped,
+    attempts: first.attempts + second.attempts,
+  }
 }

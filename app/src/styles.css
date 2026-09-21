@@ -49,6 +49,8 @@
   --accent-ink: #1a1a17;
   --accent-soft: #2c2620;
   --danger: #e0827a;
+  --mark-bg: #574820;
+  --mark-ink: #f6ecc9;
   --shadow-card: none;
 }
 
@@ -1510,6 +1512,28 @@ textarea {
 
 .raw-box[open] summary::before {
   content: '▾ ';
+}
+
+/* 引用在原文里的高亮（参照库审核页「看原文出处」）。
+   ★ 底色和字色都走变量 —— 写死浅黄的话，暗色下就是浅底浅字，那一句等于看不见。 */
+.quotebox {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.quotebox__hit {
+  background: var(--mark-bg);
+  color: var(--mark-ink);
+  border-radius: 3px;
+  padding: 1px 2px;
+  font-weight: 500;
 }
 
 /* 还没内容时的引导 */

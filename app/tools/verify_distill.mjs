@@ -4,7 +4,7 @@
  * 起 vite 开发服务器，注入一个假网关，把「导入别人的书 → 抽出写法 → 审核 → 喂给主笔」
  * 这条路从头到尾跑一遍。**全程不碰真实网关，不花额度。**
  *
- * 九节：
+ * 十五节：
  *
  *   1. 入口与空态 —— 书架能进参照库，页首必须说清「不进你的书架」
  *   2. 导入 + 分块 —— 纯本地、不调 AI；章标题认得出来，按章切
@@ -14,7 +14,13 @@
  *   6. 注入 —— 主笔页显示「这一章会参考哪几段」，提示词里真有【写法参考】
  *   7. 红线 —— D 级（世界观）收下了也进不了提示词；没收下的也不进
  *   8. 容错 —— 单块失败不中断整批，能单独重跑；AI 整合漏编号整批作废
- *   9. 暗色 —— 参照库这一套页面在暗色下也得看得清
+ *   9. 改条目（v0.7.0）—— ★ 亲手改过的条目，重新整理之后必须还在
+ *  10. 手动挂靠（v0.7.0）—— ★ 自己挑的必须压过自动匹配，而且也得过红线
+ *  11. 别名归并（v0.7.0）—— ★ 合并之后必须能**拆开**，原来的条目要原样回来
+ *  12. 出处高亮（v0.7.0）—— ★ 引用句要能在**原文块里**高亮出来，不是只抄一遍
+ *  13. 「精」档（v0.7.0）—— ★ 同一块真的抽两遍（调用次数翻倍），不是文案骗人
+ *  14. 隔离 / 老备份 / 断点续跑 —— 参照库不碰自己的书；v2 老备份能导；暂停接着跑不重抽
+ *  15. 暗色 —— 参照库这一套页面在暗色下也得看得清
  *
  * ⚠️ 三条写这类脚本踩过的坑（照抄本文件时注意）：
  *   · 假网关里 JS 造的 `Response(stream)`，浏览器**不会**替我们处理 abort，
@@ -342,12 +348,14 @@ const MOCK = `
     mergeMode: 'dropIndex',
     /** 这些标记的块一律返回 500（验「单块失败不中断整批」） */
     failMarkers: [],
+    /** 抽取放慢（验「暂停 → 接着跑」时要留出按暂停的窗口） */
+    slowExtract: false,
     calls: [],
   }
 
   const realFetch = window.fetch.bind(window)
 
-  const sse = (text, signal) => {
+  const sse = (text, signal, slow) => {
     const enc = new TextEncoder()
     const pieces = text.match(/[\\s\\S]{1,200}/g) || []
     let closed = false
@@ -355,6 +363,8 @@ const MOCK = `
     const stream = new ReadableStream({
       async start(controller) {
         ref = controller
+        /* 慢档：先停一下再开始吐字。验「暂停 → 接着跑」时要留出按暂停的窗口 */
+        if (slow) await new Promise((r) => setTimeout(r, 900))
         const push = (line) => {
           if (closed) return false
           try { controller.enqueue(enc.encode(line)); return true } catch { closed = true; return false }
@@ -362,7 +372,7 @@ const MOCK = `
         for (const piece of pieces) {
           if (closed) return
           if (!push('data: ' + JSON.stringify({ choices: [{ delta: { content: piece } }] }) + '\\n\\n')) return
-          await new Promise((r) => setTimeout(r, 4))
+          await new Promise((r) => setTimeout(r, slow ? 130 : 4))
         }
         push('data: [DONE]\\n\\n')
         try { controller.close() } catch { /* 已经关了 */ }
@@ -492,7 +502,7 @@ const MOCK = `
       reply = '## 第 1 章 雨夜\\n\\n雨还在下。陈默站在仓库门口，没有进去。'
     } else reply = '好的。'
 
-    return Promise.resolve(sse(reply, init && init.signal))
+    return Promise.resolve(sse(reply, init && init.signal, window.__mock.slowExtract && system.includes('小说结构分析员。你的活儿是')))
   }
 })()
 true
@@ -551,6 +561,21 @@ const bookId = await evalJs(`(async () => {
   return book.id
 })()`)
 console.log('自己的书建好了：', bookId)
+
+/* ★ 第【14】节要用：参照库跑完全程，自己的书不能多一行（1.1「不灌进新书」的硬验证） */
+const baseCounts = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    return JSON.stringify({
+      books: (await store.listBooks()).length,
+      volumes: (await store.listVolumes(${JSON.stringify(bookId)})).length,
+      cards: (await store.listCards(${JSON.stringify(bookId)})).length,
+      chapters: (await store.listChaptersInOrder(${JSON.stringify(bookId)})).length,
+      plans: (await store.listPlans(${JSON.stringify(bookId)})).length,
+    })
+  })()`)
+)
+console.log('参照库开跑前，自己的书：', JSON.stringify(baseCounts))
 
 await goto('#/shelf')
 
@@ -1111,9 +1136,557 @@ const fuseRefs = await evalJs(`(async () => {
 if (fuseRefs === 0) problems.push('AI 整合作废之后参照库空了（该退回确定性结果的）')
 await shot('08c-merge-fuse')
 
-/* ============================================================ 【9】暗色 */
+/* ============================================================ 【9】手动挂靠 */
 
-console.log('\n【9】暗色下的参照库')
+console.log('\n【9】手动挂靠：自己指定「这一章参考这几条」')
+
+/*
+ * ★ 这一节验的是「领导亲手挑的，压过自动匹配」。
+ *
+ * ⚠️ 怎么让两条路的结果**看得出来不一样**：自动匹配最多挑 3 条（四条场景范文分数一样，
+ *    挑满 3 条），手动只挑 1 条。所以摘要文案会从「会参考参照库里的 3 段写法」
+ *    变成「按你指定的 1 段写法参考」—— 一眼能分辨。
+ */
+await goto(`#/stage/${bookId}/draft`, 2600)
+
+/* 先把上一节留下的「待收下初稿」收掉，页面回到空闲态（这样才有「重写这一章」） */
+await evalJs(`window.__clickBar('收下这章初稿')`)
+await sleep(1500)
+await evalJs(HELPERS)
+
+const autoSummary = await evalJs(
+  `(document.querySelector('.raw-box summary') || {}).textContent || ''`
+)
+console.log('  自动匹配时：', JSON.stringify(autoSummary))
+if (!autoSummary.includes('会参考参照库里的'))
+  problems.push('自动匹配时没显示「会参考参照库里的 N 段写法」：' + autoSummary)
+
+await evalJs(`window.__byIncludes('.raw-box .btn', '自己挑').click(); true`)
+await sleep(900)
+const picker = JSON.parse(
+  await evalJs(`JSON.stringify({
+    open: !!document.querySelector('.modal'),
+    title: (document.querySelector('.modal__title') || {}).textContent || '',
+    items: document.querySelectorAll('.modal .list__item').length,
+    hint: (document.querySelector('.modal .hint-box') || {}).textContent || '',
+  })`)
+)
+console.log('  挑条目的弹窗：', JSON.stringify(picker))
+if (!picker.open) problems.push('点「自己挑」没打开弹窗')
+if (picker.items === 0) problems.push('挑条目的弹窗里一条能选的都没有')
+if (!picker.hint.includes('D 级'))
+  problems.push('挑条目的弹窗没说清「D 级、E 级不在列表里」')
+
+/* 清空 → 只挑一条 */
+await evalJs(`window.__byText('.modal .btn', '清空').click(); true`)
+await sleep(400)
+await evalJs(`document.querySelectorAll('.modal .list__item')[0].click(); true`)
+await sleep(400)
+await evalJs(`window.__byIncludes('.modal .btn', '就用这').click(); true`)
+await sleep(1200)
+await evalJs(HELPERS)
+
+const manualSummary = JSON.parse(
+  await evalJs(`JSON.stringify({
+    summary: (document.querySelector('.raw-box summary') || {}).textContent || '',
+    page: window.__pageText(),
+    refs: document.querySelectorAll('.raw-box .carditem').length,
+    hasClear: !!window.__byIncludes('.raw-box .btn', '改回自动匹配'),
+  })`)
+)
+console.log('  手动挂靠之后：', JSON.stringify({ summary: manualSummary.summary, refs: manualSummary.refs }))
+if (!manualSummary.summary.includes('按你指定的 1 段写法参考'))
+  problems.push('★ 手动挂靠之后摘要没变：' + manualSummary.summary)
+if (manualSummary.refs !== 1)
+  problems.push('★ 手动挂靠只挑了 1 条，界面上却显示了 ' + manualSummary.refs + ' 条')
+if (!manualSummary.hasClear) problems.push('手动挂靠之后没有「改回自动匹配」的口子')
+await check('主笔页-手动挂靠')
+await shot('09-pin-manual')
+
+/* ★ 挂靠的那一条要**真的**进提示词（不是只在界面上写着） */
+await evalJs(`window.__mock.calls.length = 0; true`)
+await evalJs(`window.__clickBar('重写这一章')`)
+const pinnedDrafted = await waitUntil(
+  `document.body.textContent.includes('收下这章初稿')`,
+  40000
+)
+if (!pinnedDrafted) problems.push('挂了靠之后主笔没跑起来')
+await sleep(800)
+
+const pinnedPrompt = JSON.parse(
+  await evalJs(`(() => {
+    const call = window.__mock.calls.find((c) => c.system.includes('中文小说主笔'))
+    if (!call) return JSON.stringify({ none: true })
+    return JSON.stringify({
+      none: false,
+      reference: call.user.includes('【写法参考】'),
+      marks: (call.user.match(/▎参考 /g) || []).length,
+    })
+  })()`)
+)
+console.log('  挂靠后的主笔提示词：', JSON.stringify(pinnedPrompt))
+if (pinnedPrompt.none) problems.push('挂了靠之后主笔没发出请求')
+else {
+  if (!pinnedPrompt.reference) problems.push('★ 手动挂靠的条目没进提示词')
+  if (pinnedPrompt.marks !== 1)
+    problems.push('★ 手动挂靠只挑了 1 条，提示词里却有 ' + pinnedPrompt.marks + ' 条参考')
+}
+
+/* 改回自动，别影响后面的节 */
+await evalJs(`window.__byIncludes('.raw-box .btn', '改回自动匹配').click(); true`)
+await sleep(1200)
+const backToAuto = await evalJs(
+  `(document.querySelector('.raw-box summary') || {}).textContent || ''`
+)
+console.log('  改回自动之后：', JSON.stringify(backToAuto))
+if (!backToAuto.includes('会参考参照库里的'))
+  problems.push('点「改回自动匹配」之后没回到自动匹配：' + backToAuto)
+
+/* ============================================================ 【10】别名归并 */
+
+console.log('\n【10】别名归并：合了之后必须能拆开')
+
+/*
+ * 造两条「像是同一个人」的人物条目 + 一条待确认的归并候选。
+ *
+ * ⚠️ 为什么不指望真跑一遍能自然冒出候选：抽出来的人物是「老周 / 陈默 / 赵广 / 孙姐」，
+ *    两两之间既没有包含关系、也不共姓，`aliasCandidatesOf` 一条都不会提。
+ *    这一节要验的是**界面上的合并 / 拆开动作**，所以直接造出前置状态。
+ *
+ * ⚠️ 名字要**独一无二**：用「老周」这种真抽出来的名字，归并会把真条目一起吸收进来，
+ *    「吸收了几条」就数不准了。这里用一对只属于这一节的假名字。
+ */
+const MERGE_A = '测试人物甲'
+const MERGE_B = '测试人物乙'
+
+await evalJs(`(async () => {
+  const store = await import('/src/lib/store.ts')
+  const now = Date.now()
+  const mk = (id, title, body) => ({
+    id, distillId: ${JSON.stringify(distillId)}, kind: 'character', borrow: 'B',
+    title, situation: '', body, craft: '', sceneType: '', func: '', alias: [],
+    worldKind: '', causal: null, sources: [], verified: true, mergedFrom: [],
+    acceptedAt: now, updatedAt: now,
+  })
+  await store.saveDistillRefs([
+    mk('zz-merge-a', ${JSON.stringify(MERGE_A)}, '身份：城西仓库的看门人'),
+    mk('zz-merge-b', ${JSON.stringify(MERGE_B)}, '身份：巷子口守夜的人'),
+  ])
+  await store.saveAliasCandidate({
+    id: 'zz-cand-1', distillId: ${JSON.stringify(distillId)},
+    names: [${JSON.stringify(MERGE_A)}, ${JSON.stringify(MERGE_B)}],
+    confidence: 'high', reason: '同一个姓，其中一个带称谓',
+    decision: 'pending', updatedAt: now,
+  })
+  return true
+})()`)
+
+await goto(`#/library/review/${distillId}`, 2600)
+const candText = await evalJs(`window.__pageText()`)
+if (!candText.includes(MERGE_B)) problems.push('造的归并候选没显示出来')
+if (!candText.includes('能一键拆开'))
+  problems.push('归并候选那里没说清「并错了能拆开」')
+
+await evalJs(`window.__byText('.carditem .btn', '是同一个人').click(); true`)
+await sleep(1500)
+await evalJs(HELPERS)
+
+const merged = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const refs = await store.listDistillRefs(${JSON.stringify(distillId)})
+    const accepted = await store.listAcceptedRefs()
+    return JSON.stringify({
+      mergedCount: refs.filter(
+        (r) => r.title === ${JSON.stringify(MERGE_A)} && r.alias.includes(${JSON.stringify(MERGE_B)})
+      ).length,
+      absorbed: refs.filter((r) => r.absorbedInto).length,
+      absorbedStillInDb: refs.some((r) => r.id === 'zz-merge-b'),
+      absorbedInjected: accepted.some((r) => r.absorbedInto),
+      page: window.__pageText(),
+    })
+  })()`)
+)
+console.log('  合并之后：', JSON.stringify({ ...merged, page: undefined }))
+if (merged.mergedCount !== 1) problems.push('点「是同一个人」没并成一条：' + merged.mergedCount)
+if (merged.absorbed !== 2) problems.push('被吸收的条目数不对：' + merged.absorbed)
+/* ★ 核心：被并掉的**不是删掉**，还在库里 —— 不然拆不回来 */
+if (!merged.absorbedStillInDb)
+  problems.push('★ 被并掉的条目被删了（应该留着才能拆开）')
+if (merged.absorbedInjected)
+  problems.push('★ 被并掉的条目还留在「可注入」的名单里')
+if (!merged.page.includes('已经合并的')) problems.push('没有「已经合并的」那一区')
+if (!merged.page.includes('拆开')) problems.push('「已经合并的」那一区没有「拆开」按钮')
+await shot('10-alias-merged')
+
+await evalJs(`window.__byIncludes('.carditem .btn', '拆开').click(); true`)
+await sleep(700)
+await evalJs(`window.__byText('.modal .modal__actions .btn', '拆开').click(); true`)
+await sleep(1500)
+await evalJs(HELPERS)
+
+const unmerged = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const refs = await store.listDistillRefs(${JSON.stringify(distillId)})
+    return JSON.stringify({
+      a: refs.some((r) => r.id === 'zz-merge-a' && !r.absorbedInto),
+      b: refs.some((r) => r.id === 'zz-merge-b' && !r.absorbedInto),
+      bTitle: (refs.find((r) => r.id === 'zz-merge-b') || {}).title || '',
+      anyAbsorbed: refs.filter((r) => r.absorbedInto).length,
+      page: window.__pageText(),
+    })
+  })()`)
+)
+console.log('  拆开之后：', JSON.stringify({ ...unmerged, page: undefined }))
+if (!unmerged.a || !unmerged.b) problems.push('★ 拆开之后原来两条没都回来')
+if (unmerged.bTitle !== MERGE_B)
+  problems.push('★ 拆开之后回来的那条内容不对：' + unmerged.bTitle)
+if (unmerged.anyAbsorbed !== 0) problems.push('拆开之后还有残留的「被并」标记')
+if (unmerged.page.includes('已经合并的')) problems.push('拆开之后「已经合并的」那一区还在')
+await shot('10b-alias-unmerged')
+
+/* ============================================================ 【11】出处高亮 */
+
+console.log('\n【11】看原文出处：引用句要在原文里高亮出来')
+
+await evalJs(`window.__byIncludes('.tab', '场景范文').click(); true`)
+await sleep(900)
+await evalJs(`window.__byIncludes('.carditem .btn', '看原文出处').click(); true`)
+await sleep(1800)
+
+const quoteView = JSON.parse(
+  await evalJs(`(() => {
+    const marks = [...document.querySelectorAll('.modal .quotebox__hit')]
+    return JSON.stringify({
+      boxes: document.querySelectorAll('.modal .quotebox').length,
+      marks: marks.length,
+      hit: marks.length > 0 ? marks[0].textContent : '',
+      bg: marks.length > 0 ? getComputedStyle(marks[0]).backgroundColor : '',
+      ink: marks.length > 0 ? getComputedStyle(marks[0]).color : '',
+      page: (document.querySelector('.modal') || {}).textContent || '',
+    })
+  })()`)
+)
+console.log('  高亮：', JSON.stringify({ boxes: quoteView.boxes, marks: quoteView.marks, hit: quoteView.hit.slice(0, 24) }))
+if (quoteView.marks === 0) problems.push('★ 原文出处里没有高亮（引用句没在原文里标出来）')
+if (!quoteView.hit.trim()) problems.push('高亮的是空的')
+/* 高亮要真的看得出来：底色和字色不能一样 */
+if (quoteView.bg === quoteView.ink)
+  problems.push('高亮的底色和字色一样，等于没高亮：' + quoteView.bg)
+if (!quoteView.page.includes('原文出处')) problems.push('详情里没有「原文出处」这一节')
+await check('审核页-出处高亮')
+await shot('11-quote-highlight')
+
+await evalJs(`window.__byText('.modal .modal__actions .btn', '关上').click(); true`)
+await sleep(700)
+
+/* ============================================================ 【12】改条目 */
+
+console.log('\n【12】改条目：亲手改过的，重新整理之后必须还在')
+
+const EDITED_TITLE = '我改过的标题ZZZ'
+const EDITED_CRAFT = '我改过的写法ZZZ'
+
+await evalJs(`window.__byIncludes('.tab', '场景范文').click(); true`)
+await sleep(900)
+await evalJs(`window.__byIncludes('.carditem .btn', '改这条').click(); true`)
+await sleep(900)
+
+const editOpen = await evalJs(`!!document.querySelector('.modal')`)
+if (!editOpen) problems.push('点「改这条」没打开编辑框')
+
+await evalJs(`(() => {
+  const input = document.querySelector('.modal input.input')
+  window.__setValue(input, ${JSON.stringify(EDITED_TITLE)})
+  const areas = document.querySelectorAll('.modal textarea.textarea')
+  /* 0 = 这条讲的是什么，1 = 原文片段，2 = 值得学什么 */
+  window.__setValue(areas[2], ${JSON.stringify(EDITED_CRAFT)})
+  return true
+})()`)
+await sleep(500)
+await evalJs(`window.__byText('.modal .modal__actions .btn', '保存').click(); true`)
+await sleep(1500)
+await evalJs(HELPERS)
+
+const editedState = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const refs = await store.listDistillRefs(${JSON.stringify(distillId)})
+    const hit = refs.find((r) => r.title === ${JSON.stringify(EDITED_TITLE)})
+    return JSON.stringify({
+      saved: !!hit,
+      editedAt: hit ? Boolean(hit.editedAt) : false,
+      craft: hit ? hit.craft : '',
+      page: window.__pageText(),
+    })
+  })()`)
+)
+console.log('  改完：', JSON.stringify({ saved: editedState.saved, editedAt: editedState.editedAt }))
+if (!editedState.saved) problems.push('★ 改完的标题没存下来')
+if (!editedState.editedAt) problems.push('★ 改过之后没打上「我改过」的标记')
+if (editedState.craft !== EDITED_CRAFT) problems.push('★ 改完的「值得学什么」没存下来')
+if (!editedState.page.includes('你改过')) problems.push('列表里没显示「你改过」')
+await shot('12-edited')
+
+/* ★ 重新整理一遍：改过的必须活下来 */
+const beforeRebuild = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const job = await store.getDistill(${JSON.stringify(distillId)})
+    return JSON.stringify({ finishedAt: job.finishedAt || 0 })
+  })()`)
+)
+
+await goto(`#/library/run/${distillId}`, 2400)
+await evalJs(`window.__clickBar('重新整理一遍')`)
+await sleep(700)
+await evalJs(`window.__byText('.modal .modal__actions .btn', '重新整理').click(); true`)
+
+const rebuilt = await waitUntil(
+  `(async () => {
+    const store = await import('/src/lib/store.ts')
+    const job = await store.getDistill(${JSON.stringify(distillId)})
+    return (job.finishedAt || 0) > ${beforeRebuild.finishedAt} && job.status === 'done'
+  })()`,
+  90000,
+  500
+)
+if (!rebuilt) problems.push('「重新整理一遍」没跑完')
+await sleep(1200)
+await evalJs(HELPERS)
+
+const afterRebuild = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const refs = await store.listDistillRefs(${JSON.stringify(distillId)})
+    const hit = refs.find((r) => r.title === ${JSON.stringify(EDITED_TITLE)})
+    return JSON.stringify({
+      kept: !!hit,
+      craft: hit ? hit.craft : '',
+      total: refs.length,
+      notice: (document.querySelector('.notice__body') || {}).textContent || '',
+    })
+  })()`)
+)
+console.log('  重新整理之后：', JSON.stringify({ kept: afterRebuild.kept, total: afterRebuild.total }))
+console.log('  跑批说明：', JSON.stringify(afterRebuild.notice))
+if (!afterRebuild.kept) problems.push('★ 重新整理把我改过的条目冲掉了')
+if (afterRebuild.craft !== EDITED_CRAFT) problems.push('★ 重新整理之后内容被改回去了')
+if (afterRebuild.total < 2) problems.push('重新整理之后参照库空了（新候选没生成）')
+if (!afterRebuild.notice.includes('你亲手改过'))
+  problems.push('重新整理之后没说明「你改过的条目已保留」：' + afterRebuild.notice)
+await shot('12b-rebuilt-kept-edited')
+
+/* ============================================================ 【13】「精」档 */
+
+console.log('\n【13】「精」档：同一块真的抽两遍（不是文案骗人）')
+
+await goto('#/library/import', 2400)
+await pickFile(BOOK_FILE)
+await sleep(1800)
+await evalJs(HELPERS)
+
+await evalJs(`window.__byText('.chip', '精').click(); true`)
+await sleep(600)
+const deepHint = await evalJs(`window.__pageText()`)
+console.log('  精档说明：', JSON.stringify((/大约 (\d+) 次 AI 调用/.exec(deepHint) || [])[1] || ''))
+if (!deepHint.includes('两遍')) problems.push('选「精」档时没说明「每块抽两遍」')
+/* ★ 调用次数必须跟着翻倍 —— 写死成块数的话，领导按这个数估钱就估错了 */
+if (!deepHint.includes('大约 8 次 AI 调用'))
+  problems.push('「精」档没把调用次数算成两倍（4 块应该是 8 次）')
+await shot('13-deep-import')
+
+await evalJs(`window.__clickBar('开始蒸馏')`)
+await sleep(2000)
+await evalJs(HELPERS)
+const deepHash = await evalJs('location.hash')
+const deepId = deepHash.split('/').pop()
+
+/* ⚠️ 关掉「网关不认 response_format」那条路：它会让每次调用多一次 400 重试，
+   调用次数就不干净了。这一节只数**真正成功**的抽取调用。 */
+await evalJs(
+  `(window.__mock.rejectJsonMode = false, window.__mock.mergeMode = 'ok', window.__mock.calls.length = 0, true)`
+)
+await evalJs(`window.__clickBar('开始')`)
+const deepDone = await waitUntil(`window.__pageText().includes('跑完了')`, 120000)
+if (!deepDone) problems.push('「精」档没跑完')
+await sleep(1500)
+await evalJs(HELPERS)
+
+const deepState = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const job = await store.getDistill(${JSON.stringify(deepId)})
+    const extracts = window.__mock.calls.filter((c) =>
+      c.system.includes('小说结构分析员。你的活儿是')
+    )
+    const perMarker = {}
+    for (const call of extracts) perMarker[call.marker] = (perMarker[call.marker] || 0) + 1
+    return JSON.stringify({
+      depth: job.depth,
+      total: job.totalChunks,
+      extractCalls: extracts.length,
+      perMarker,
+      notice: (document.querySelector('.notice__body') || {}).textContent || '',
+    })
+  })()`)
+)
+console.log('  精档跑批：', JSON.stringify({ ...deepState, perMarker: undefined }))
+console.log('  每块抽了几遍：', JSON.stringify(deepState.perMarker))
+if (deepState.depth !== 'deep') problems.push('导入时选的档位没存下来：' + deepState.depth)
+if (deepState.extractCalls !== deepState.total * 2)
+  problems.push(
+    `★ 「精」档应该抽 ${deepState.total * 2} 次（${deepState.total} 块 × 2 遍），实际 ${deepState.extractCalls} 次`
+  )
+if (Object.values(deepState.perMarker).some((n) => n < 2))
+  problems.push('★ 有块只抽了一遍 —— 「精」档没真跑两遍：' + JSON.stringify(deepState.perMarker))
+if (!deepState.notice.includes('抽两遍'))
+  problems.push('跑批说明里没写「每块抽两遍」：' + deepState.notice)
+await shot('13b-deep-done')
+
+/* ============================================================ 【14】隔离 / 老备份 / 续跑 */
+
+console.log('\n【14】参照库独立 / 老备份能导 / 暂停接着跑不重抽')
+
+/* ---- (a) 参照库不能碰自己的书 ---- */
+const nowCounts = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    return JSON.stringify({
+      books: (await store.listBooks()).length,
+      volumes: (await store.listVolumes(${JSON.stringify(bookId)})).length,
+      cards: (await store.listCards(${JSON.stringify(bookId)})).length,
+      chapters: (await store.listChaptersInOrder(${JSON.stringify(bookId)})).length,
+      plans: (await store.listPlans(${JSON.stringify(bookId)})).length,
+    })
+  })()`)
+)
+console.log('  参照库跑完之后，自己的书：', JSON.stringify(nowCounts))
+for (const key of Object.keys(baseCounts)) {
+  if (nowCounts[key] !== baseCounts[key])
+    problems.push(`★ 蒸馏跑完，自己的书里「${key}」多了 ${nowCounts[key] - baseCounts[key]} 行`)
+}
+
+/* ---- (b) 老备份（version 2，没有参照库字段）要能导，而且不能把参照库清掉 ---- */
+const oldBackup = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const raw = JSON.parse(await store.exportBackup())
+    const v2 = {
+      app: 'moxia', version: 2, exportedAt: raw.exportedAt,
+      books: raw.books, volumes: raw.volumes, chapters: raw.chapters,
+      cards: raw.cards, projects: raw.projects, plans: raw.plans,
+    }
+    const before = (await store.listDistillRefs(${JSON.stringify(distillId)})).length
+    const n = await store.importBackup(JSON.stringify(v2), 'replace')
+    const after = (await store.listDistillRefs(${JSON.stringify(distillId)})).length
+    return JSON.stringify({ n, before, after, error: '' })
+  })()`)
+)
+console.log('  导入 version 2 的老备份：', JSON.stringify(oldBackup))
+if (oldBackup.error) problems.push('★ 导入老备份报错：' + oldBackup.error)
+if (oldBackup.before === 0) problems.push('（前置）导入前参照库里就没有条目，这一条没验到东西')
+if (oldBackup.after !== oldBackup.before)
+  problems.push('★ 导入老备份把参照库清掉了（老备份里没有参照库数据，不该动它）')
+
+/* ---- (c) 暂停 → 接着跑，已完成的块不能重抽 ---- */
+await goto('#/library/import', 2400)
+await pickFile(BOOK_FILE)
+await sleep(1800)
+await evalJs(HELPERS)
+await evalJs(`window.__clickBar('开始蒸馏')`)
+await sleep(2000)
+await evalJs(HELPERS)
+const resumeHash = await evalJs('location.hash')
+const resumeId = resumeHash.split('/').pop()
+
+/* 放慢抽取，留出按「暂停」的窗口 */
+await evalJs(
+  `(window.__mock.rejectJsonMode = false, window.__mock.mergeMode = 'ok', window.__mock.slowExtract = true, window.__mock.calls.length = 0, true)`
+)
+await evalJs(`window.__clickBar('开始')`)
+
+const oneDone = await waitUntil(
+  `(async () => {
+    const store = await import('/src/lib/store.ts')
+    const job = await store.getDistill(${JSON.stringify(resumeId)})
+    return job.doneChunks >= 1
+  })()`,
+  60000,
+  100
+)
+if (!oneDone) problems.push('（前置）第一块一直没抽完，这一节没验到东西')
+await evalJs(`window.__clickBar('暂停')`)
+await sleep(1800)
+await evalJs(HELPERS)
+
+const pausedState = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const job = await store.getDistill(${JSON.stringify(resumeId)})
+    const done = await store.listDistillChunks(${JSON.stringify(resumeId)})
+    return JSON.stringify({
+      status: job.status,
+      doneChunks: job.doneChunks,
+      total: job.totalChunks,
+      doneMarkers: done.filter((c) => c.status === 'done').map((c) => c.marker),
+      page: window.__pageText(),
+    })
+  })()`)
+)
+console.log('  暂停时：', JSON.stringify({ ...pausedState, doneMarkers: undefined, page: undefined }))
+if (pausedState.status !== 'paused') problems.push('点了「暂停」没停下：' + pausedState.status)
+if (pausedState.doneChunks < 1 || pausedState.doneChunks >= pausedState.total)
+  problems.push('暂停时已完成的块数不合适，这一条没验到东西：' + pausedState.doneChunks)
+
+await evalJs(`(window.__mock.slowExtract = false, true)`)
+await evalJs(`window.__clickBar('接着跑')`)
+const resumed = await waitUntil(`window.__pageText().includes('跑完了')`, 90000)
+if (!resumed) problems.push('「接着跑」没跑完')
+await sleep(1200)
+await evalJs(HELPERS)
+
+const resumeState = JSON.parse(
+  await evalJs(`(async () => {
+    const store = await import('/src/lib/store.ts')
+    const job = await store.getDistill(${JSON.stringify(resumeId)})
+    const extracts = window.__mock.calls.filter((c) =>
+      c.system.includes('小说结构分析员。你的活儿是')
+    )
+    const perMarker = {}
+    for (const call of extracts) perMarker[call.marker] = (perMarker[call.marker] || 0) + 1
+    return JSON.stringify({
+      status: job.status,
+      done: job.doneChunks,
+      total: job.totalChunks,
+      extractCalls: extracts.length,
+      perMarker,
+    })
+  })()`)
+)
+console.log('  接着跑完：', JSON.stringify({ ...resumeState, perMarker: undefined }))
+console.log('  每块抽了几遍：', JSON.stringify(resumeState.perMarker))
+console.log('  暂停时已经抽好的块：', JSON.stringify(pausedState.doneMarkers))
+
+/*
+ * ★ 核心断言：**暂停之前已经抽好的块，接着跑时不能重抽**。
+ *
+ * ⚠️ 别写成「总调用次数 === 块数」。暂停时那两块**正在跑**的块是被打断的
+ *   （流被 abort 掉，结果没落库，状态还是 pending），接着跑时它们**应该**重抽一遍 ——
+ *   那是正确行为，不是白花钱。所以只能盯「暂停时状态已经是 done 的那几块」。
+ */
+const redone = pausedState.doneMarkers.filter((marker) => (resumeState.perMarker[marker] || 0) > 1)
+if (redone.length > 0)
+  problems.push(`★ 暂停前已经抽好的块被重抽了（${redone.join('、')}）—— 白花钱`)
+if (resumeState.extractCalls < resumeState.total)
+  problems.push('抽取次数比块数还少，有块根本没抽过：' + resumeState.extractCalls)
+if (resumeState.done !== resumeState.total) problems.push('接着跑之后还有块没抽成')
+await shot('14-resume')
+
+/* ============================================================ 【15】暗色 */
+
+console.log('\n【15】暗色下的参照库')
 
 await send('Emulation.setEmulatedMedia', {
   media: '',

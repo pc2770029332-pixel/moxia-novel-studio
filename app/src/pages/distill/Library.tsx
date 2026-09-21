@@ -34,7 +34,10 @@ export function Library() {
       const counted = await Promise.all(
         jobs.map(async (job) => {
           const refs = await store.listDistillRefs(job.id)
-          return { job, total: refs.length, accepted: refs.filter((r) => r.acceptedAt).length }
+          /* ⚠️ 被别名归并吸收掉的条目不算数 —— 它们还在库里（为的是能拆开还原），
+             但在审核页看不到、也不会进提示词。算进来的话，条数对不上，领导会以为丢了。 */
+          const live = refs.filter((ref) => !ref.absorbedInto)
+          return { job, total: live.length, accepted: live.filter((r) => r.acceptedAt).length }
         })
       )
       setRows(counted)

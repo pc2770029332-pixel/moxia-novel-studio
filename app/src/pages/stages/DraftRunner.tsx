@@ -1,6 +1,6 @@
 /** 主笔创作环节（每章一次）。按九层上下文写初稿，**初稿不进正文**。 */
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { TopBar } from '../../components/ui'
+import { Modal, TopBar } from '../../components/ui'
 import { IconBack, IconPlay, IconSpark, IconStop } from '../../components/icons'
 import * as store from '../../lib/store'
 import * as jobs from '../../lib/jobs'
@@ -8,12 +8,20 @@ import { abortJob, continueJob, runJob } from '../../lib/runner'
 import { describeAiError } from '../../lib/ai'
 import { isAiReady, modelForRole, useAiConfig } from '../../lib/aiConfig'
 import { buildDraftMessages, draftShortfall, parseDraftOutput, targetWordsOf } from '../../lib/prompts'
-import { pickRefs } from '../../lib/distill/inject'
+import { MAX_MANUAL_REFS, resolveRefs } from '../../lib/distill/inject'
+import { canInject } from '../../lib/distill/merge'
+import { pinsOf, savePins } from '../../lib/distill/pins'
 import { judgeDraft } from '../../lib/scheduler'
 import { navigate } from '../../lib/router'
 import { countChars, errorMessage } from '../../lib/text'
 import { toast } from '../../lib/toast'
-import { DISTILL_REF_KIND_LABEL, type AiJob, type Chapter, type DistillRef } from '../../lib/types'
+import {
+  DISTILL_REF_KIND_LABEL,
+  type AiJob,
+  type Chapter,
+  type DistillRef,
+  type DistillRefKind,
+} from '../../lib/types'
 import {
   AiNotice,
   AutoArea,
@@ -62,6 +70,12 @@ export function DraftRunner({ bookId }: { bookId: string }) {
   const [busy, setBusy] = useState(false)
   /** 参照库里「已收下」的写法参考（见下面那个 effect 的说明） */
   const [references, setReferences] = useState<DistillRef[]>([])
+  /** 这一章手动挂靠了哪几条（参照条目 id）。空 = 自动匹配 */
+  const [pins, setPins] = useState<string[]>([])
+  /** 「自己挑」那个弹窗开着没 */
+  const [pickOpen, setPickOpen] = useState(false)
+  /** 弹窗里勾中的（没点保存之前不动库里那份） */
+  const [pickSel, setPickSel] = useState<string[]>([])
 
   const model = modelForRole(ai, 'writer')
   const hasOutline = Boolean(project?.outline.trim())
@@ -102,6 +116,22 @@ export function DraftRunner({ bookId }: { bookId: string }) {
       alive = false
     }
   }, [ready])
+
+  /**
+   * 把这一章的手动挂靠读回来。
+   *
+   * ★ 换章要重新读 —— 挂靠是**按章**存的（第 3 章挂了两条，第 4 章不该跟着变）。
+   */
+  useEffect(() => {
+    if (!ready || chapterNo === 0) return
+    let alive = true
+    void pinsOf(bookId, chapterNo).then((list) => {
+      if (alive) setPins(list)
+    })
+    return () => {
+      alive = false
+    }
+  }, [bookId, ready, chapterNo])
 
   const targets = useMemo<DraftTarget[]>(
     () =>
@@ -175,17 +205,63 @@ export function DraftRunner({ bookId }: { bookId: string }) {
    * 这一章实际会用到哪几条写法参考。
    *
    * ★ 算出来给领导看，**不是另算一份**：`run()` 里拼提示词走的是同一个
-   *   `pickRefs(…, current.outline)`，两边输入一样、`pickRefs` 又是纯函数，
+   *   `resolveRefs(…, current.outline, pins)`，两边输入一样、它又是纯函数，
    *   所以这里显示的就是真喂进去的那几条。别在这儿自己加筛选条件，
    *   不然显示的和实际用的就对不上了。
    *
    * ⚠️ 细纲在这一页是只读的（改细纲在「章节细纲」那一环），所以这一页停留期间
    *    `outline` 不会变，算一次就够，不用担心「显示过时了」。
    */
-  const usedRefs = useMemo(
-    () => pickRefs(references, current?.outline ?? ''),
-    [references, current?.outline]
+  const resolved = useMemo(
+    () => resolveRefs(references, current?.outline ?? '', pins),
+    [references, current?.outline, pins]
   )
+  const usedRefs = resolved.refs
+
+  /** 「自己挑」弹窗里能选的条目：已收下 + 允许进提示词（D/E 级不给选） */
+  const pickable = useMemo(() => references.filter((ref) => canInject(ref)), [references])
+
+  const openPick = () => {
+    setPickSel(pins.length > 0 ? [...pins] : usedRefs.map((ref) => ref.id))
+    setPickOpen(true)
+  }
+
+  const savePick = async () => {
+    try {
+      await savePins(bookId, chapterNo, pickSel)
+      setPins([...pickSel])
+      setPickOpen(false)
+      toast(
+        pickSel.length > 0
+          ? `第 ${chapterNo} 章改成按你挑的 ${pickSel.length} 条参考`
+          : `第 ${chapterNo} 章改回自动匹配`
+      )
+    } catch (error) {
+      toast('保存失败：' + errorMessage(error))
+    }
+  }
+
+  const togglePick = (id: string) => {
+    setPickSel((prev) => {
+      if (prev.includes(id)) return prev.filter((one) => one !== id)
+      if (prev.length >= MAX_MANUAL_REFS) {
+        toast(`最多挑 ${MAX_MANUAL_REFS} 条，再多主笔会被带跑`)
+        return prev
+      }
+      return [...prev, id]
+    })
+  }
+
+  /** 改回自动匹配 */
+  const clearPins = async () => {
+    try {
+      await savePins(bookId, chapterNo, [])
+      setPins([])
+      toast(`第 ${chapterNo} 章改回自动匹配`)
+    } catch (error) {
+      toast('保存失败：' + errorMessage(error))
+    }
+  }
 
   /* 不在跑也不在审的时候，框里显示的就是已经收下的那份 */
   useEffect(() => {
@@ -246,6 +322,8 @@ export function DraftRunner({ bookId }: { bookId: string }) {
       /* 参照库里挑出来的写法参考。挑不出来也没关系，`buildDraftMessages`
          收到空数组时那一段整个不出现，提示词跟以前一模一样。 */
       references,
+      /* 手动挂靠的那几条。空数组 = 走自动匹配 */
+      refPins: pins,
     })
     setBusy(true)
     setError('')
@@ -451,35 +529,89 @@ export function DraftRunner({ bookId }: { bookId: string }) {
         {/* ★ 「这一章会参考哪几段」——参照库真正兑现价值的地方，得让领导看得见。
             跑的时候不显示：那一刻屏幕上该只有正在写的字。 */}
         {current && phase !== 'running' && references.length > 0 ? (
-          usedRefs.length > 0 ? (
-            <details className="raw-box">
-              <summary>这一章会参考参照库里的 {usedRefs.length} 段写法</summary>
-              <div className="list">
-                {usedRefs.map((ref) => (
-                  <div key={ref.id} className="carditem">
-                    <div className="carditem__head">
-                      <div className="carditem__title">{ref.title || '（没有标题）'}</div>
-                      <span className="list__trail">{DISTILL_REF_KIND_LABEL[ref.kind]}</span>
-                    </div>
-                    {ref.craft ? <div className="carditem__body">{ref.craft}</div> : null}
-                    {ref.sceneType || ref.func ? (
-                      <div className="row__hint" style={{ marginTop: 6 }}>
-                        {[ref.sceneType, ref.func].filter(Boolean).join(' ｜ ')}
+          <>
+            <details className="raw-box" open={resolved.manual}>
+              <summary>
+                {resolved.manual
+                  ? `这一章按你指定的 ${usedRefs.length} 段写法参考`
+                  : usedRefs.length > 0
+                    ? `这一章会参考参照库里的 ${usedRefs.length} 段写法`
+                    : '这一章不参考参照库'}
+              </summary>
+              {usedRefs.length > 0 ? (
+                <div className="list">
+                  {usedRefs.map((ref) => (
+                    <div key={ref.id} className="carditem">
+                      <div className="carditem__head">
+                        <div className="carditem__title">{ref.title || '（没有标题）'}</div>
+                        <span className="list__trail">{DISTILL_REF_KIND_LABEL[ref.kind]}</span>
                       </div>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
+                      {ref.craft ? <div className="carditem__body">{ref.craft}</div> : null}
+                      {ref.sceneType || ref.func ? (
+                        <div className="row__hint" style={{ marginTop: 6 }}>
+                          {[ref.sceneType, ref.func].filter(Boolean).join(' ｜ ')}
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="hint-box" style={{ padding: '4px 2px' }}>
+                  {resolved.manual
+                    ? '你挑的这几条现在用不上了（可能被删了、取消了收下，或者是 D 级设定 / E 级情节这类永远不进提示词的）。下面点「自己挑」重新选。'
+                    : `参照库里有 ${references.length} 条写法参考，但跟这一章的细纲都对不上，这一章不参考。`}
+                </div>
+              )}
+
+              {resolved.droppedPins > 0 && usedRefs.length > 0 ? (
+                <div className="hint-box" style={{ padding: '4px 2px' }}>
+                  你挑的里面有 {resolved.droppedPins} 条这次没用上（被删了、取消了收下、
+                  或者超出了字数上限）。
+                </div>
+              ) : null}
+
               <div className="hint-box" style={{ padding: '4px 2px' }}>
                 主笔只学它们的写法（节奏、用词、信息释放顺序），
                 不会把里面的人物、情节、设定搬进这一章。
               </div>
+
+              <div className="carditem__actions">
+                <button
+                  type="button"
+                  className="btn btn--sm btn--ghost"
+                  disabled={busy}
+                  onClick={openPick}
+                >
+                  自己挑这一章参考哪几条
+                </button>
+                {resolved.manual ? (
+                  <button
+                    type="button"
+                    className="btn btn--sm btn--ghost"
+                    disabled={busy}
+                    onClick={() => void clearPins()}
+                  >
+                    改回自动匹配
+                  </button>
+                ) : null}
+              </div>
             </details>
-          ) : (
-            <div className="row__hint" style={{ padding: '0 2px 8px' }}>
-              参照库里有 {references.length} 条写法参考，但跟这一章的细纲都对不上，这一章不参考。
-            </div>
-          )
+
+            {/* 自动匹配挑不出来时，折叠块是空的 —— 但「自己挑」得能点到，
+                所以这种情况把按钮单独摆出来 */}
+            {usedRefs.length === 0 && !resolved.manual ? (
+              <div className="carditem__actions" style={{ padding: '0 2px 8px' }}>
+                <button
+                  type="button"
+                  className="btn btn--sm btn--ghost"
+                  disabled={busy}
+                  onClick={openPick}
+                >
+                  自己挑这一章参考哪几条
+                </button>
+              </div>
+            ) : null}
+          </>
         ) : null}
 
         {phase === 'running' ? <RunningBar count={countChars(live)} onStop={stop} /> : null}
@@ -700,6 +832,87 @@ export function DraftRunner({ bookId }: { bookId: string }) {
           </button>
         )}
       </div>
+
+      {/* -------------------------------------------- 手动挂靠：自己挑参考 */}
+      <Modal
+        open={pickOpen}
+        title={`第 ${chapterNo} 章参考哪几条`}
+        desc={`挑好了这一章就只看这几条（最多 ${MAX_MANUAL_REFS} 条），不再自动匹配。一条都不挑就是改回自动。`}
+        onClose={() => setPickOpen(false)}
+      >
+        <div className="hint-box">
+          这里只列<b>能进提示词</b>的条目 —— D 级（世界观设定）和 E 级（情节节点）
+          是别人的设定和情节，收下了也不会给主笔看，所以不在列表里。
+          <br />
+          挑不出来也没关系：不挑就是自动匹配，让程序按这一章的细纲找。
+        </div>
+
+        {pickable.length === 0 ? (
+          <div className="hint-box">
+            参照库里还没有能用的写法参考。先去「参照库」里把条目收下几条。
+          </div>
+        ) : (
+          (
+            ['scene', 'causal', 'character', 'structure'] as DistillRefKind[]
+          ).map((group) => {
+            const items = pickable.filter((ref) => ref.kind === group)
+            if (items.length === 0) return null
+            return (
+              <div key={group}>
+                <div className="section-title">
+                  {DISTILL_REF_KIND_LABEL[group]}（{items.length}）
+                </div>
+                <div className="list">
+                  {items.map((ref) => {
+                    const on = pickSel.includes(ref.id)
+                    return (
+                      <button
+                        key={ref.id}
+                        type="button"
+                        className="list__item"
+                        onClick={() => togglePick(ref.id)}
+                      >
+                        <div className="list__main">
+                          <div className="list__title">{ref.title || '（没有标题）'}</div>
+                          <div className="list__sub">
+                            {ref.craft || ref.body.slice(0, 40)}
+                          </div>
+                        </div>
+                        <span className="list__trail">{on ? '✓ 选了' : '选'}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )
+          })
+        )}
+
+        <div className="modal__actions">
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={() => setPickOpen(false)}
+          >
+            不改了
+          </button>
+          <button
+            type="button"
+            className="btn btn--ghost"
+            disabled={pickSel.length === 0}
+            onClick={() => setPickSel([])}
+          >
+            清空
+          </button>
+          <button
+            type="button"
+            className="btn btn--primary"
+            onClick={() => void savePick()}
+          >
+            就用这 {pickSel.length} 条
+          </button>
+        </div>
+      </Modal>
     </div>
   )
 }

@@ -447,14 +447,14 @@ export type DistillDepth = 'fast' | 'standard' | 'deep'
 
 export const DISTILL_DEPTH_LABEL: Record<DistillDepth, string> = {
   fast: '快（只抽人物 + 世界观 + 场景范文）',
-  standard: '标准（再加因果链和结构）',
-  deep: '精（同一块跑两遍补漏 + 逐条溯源校验）',
+  standard: '标准（再加因果链和情节节点）',
+  deep: '精（同一块抽两遍取并集 + 逐条溯源校验）',
 }
 
 export const DISTILL_DEPTH_HINT: Record<DistillDepth, string> = {
   fast: '先看看这本书的料够不够。不建议拿它当正式参考。',
-  standard: '真的要用它开新书就选这个。多抽「因果链」和「结构」。',
-  deep: '这本书是您的主参照，愿意多花钱。同一块跑两遍，漏的能补回来一些。',
+  standard: '真的要用它开新书就选这个。多抽「因果链」和「情节节点」，还会提炼「结构参照」。',
+  deep: '这本书是您的主参照，愿意多花钱。同一块抽两遍再把两次的结果并起来，漏的能补回来一些。花的钱和时间是标准档的两倍。',
 }
 
 export type DistillStatus = 'queued' | 'running' | 'paused' | 'done' | 'error'
@@ -672,6 +672,21 @@ export interface DistillRef {
   mergedFrom: string[]
   /** 领导点过「收下」的时间。没有 = 还没落进正式参照库 */
   acceptedAt?: number
+  /**
+   * ★ 领导**亲手改过**这条的时间。
+   *
+   * 有它就表示「这条的内容以领导的版本为准」—— 重新整理参照库时
+   * **不会被新抽出来的候选冲掉**（见 `run.ts` 的 `rebuildRefs`）。
+   * 没有它，领导花时间改的东西会在下一次重建时悄无声息地消失。
+   */
+  editedAt?: number
+  /**
+   * ★ 被并进哪一条了（别名归并）。**不是删除。**
+   *
+   * 有值的条目不再出现在审核列表里、也不进提示词，但它**还在库里** ——
+   * 领导点「拆开」就能原样还原。原来的做法是直接删掉，他点错一次就找不回来了。
+   */
+  absorbedInto?: string
   updatedAt: number
 }
 
@@ -693,6 +708,10 @@ export interface AliasCandidate {
   reason: string
   /** 'pending' 等领导点；'accepted' 合了；'rejected' 不合 */
   decision: 'pending' | 'accepted' | 'rejected'
+  /** 合了之后留下的是哪一条（点「拆开」时要用它） */
+  mergedRefId?: string
+  /** 什么时候合的（合并历史里按时间倒序显示） */
+  decidedAt?: number
   updatedAt: number
 }
 

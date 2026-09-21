@@ -29,6 +29,7 @@ import { prevTail, splitBook, WINDOW_OVERLAP, WINDOW_SIZE } from './split'
 import {
   aliasCandidatesOf,
   distillStructures,
+  draftKey,
   mergeDeterministic,
   mergeSemantic,
   toRefs,
@@ -193,6 +194,10 @@ export async function runDistill(options: RunDistillOptions): Promise<RunDistill
     let cursor = 0
     const failures: number[] = []
 
+    /* ★ 「精」档 = 同一块抽两遍取并集。标准/快档都是一遍 */
+    const passes = job.depth === 'deep' ? 2 : 1
+    if (passes === 2) notes.push('这一本选了「精」档：每块抽两遍再并起来，花的钱和时间是标准档的两倍')
+
     const worker = async (): Promise<void> => {
       for (;;) {
         if (options.signal?.aborted) return
@@ -202,14 +207,19 @@ export async function runDistill(options: RunDistillOptions): Promise<RunDistill
 
         const chunk = todo[index]
         try {
-          const outcome = await extractWithRetry({
-            config: options.config,
-            model: options.model,
-            chunk: { idx: chunk.idx, marker: chunk.marker, text: chunk.text },
-            prev: prevTail(blocks, chunk.idx),
-            depth: job.depth,
-            signal: options.signal,
-          })
+          const outcome = await extractWithRetry(
+            {
+              config: options.config,
+              model: options.model,
+              chunk: { idx: chunk.idx, marker: chunk.marker, text: chunk.text },
+              prev: prevTail(blocks, chunk.idx),
+              depth: job.depth,
+              signal: options.signal,
+            },
+            /* ★ 「精」档一块抽两遍，再把两遍的结果并起来（漏的能补回来一些）。
+               代价是这一块花两次钱 —— 导入页上写明了。 */
+            passes
+          )
 
           /* ★ 抽完立刻落库。别攒着 —— 攒到最后一次写，中途被打断就全没了 */
           await store.saveDistillChunk({
@@ -381,9 +391,12 @@ export async function runDistill(options: RunDistillOptions): Promise<RunDistill
 
   const written = await rebuildRefs(job.id, drafts, Boolean(options.forceRebuild))
   if (written.skipped) {
-    notes.push('这份参照库里已经有你收下的条目了，这次没有重建。要重建的话在审核页点「重新整理」')
+    notes.push('这份参照库里已经有你收下的条目了，这次没有重建。要重建的话在跑批页点「重新整理一遍」')
   } else {
     notes.push(`参照库整理好了：${written.count} 条候选，等你审核`)
+    if (written.keptEdited > 0) {
+      notes.push(`有 ${written.keptEdited} 条是你亲手改过的，这次重建原样保留了（你改的版本为准）`)
+    }
   }
 
   const candidates = aliasCandidatesOf(drafts).map((candidate) => ({
@@ -415,21 +428,33 @@ export async function runDistill(options: RunDistillOptions): Promise<RunDistill
  * 保留已收下条目的做法（只换没收下的）听起来更聪明，其实会留下重复：
  * 旧条目收下了、新条目里又有同一条 → 参照库里两份一样的。
  * 宁可拦住让他决定，也不要悄悄弄出一堆重复。
+ *
+ * ★ **他亲手改过的条目（`editedAt`）一律保留，连 `force` 也不清。**
+ * 「改完打标记，重跑时以您的版本为准」—— 他改一条要花几分钟，
+ * 重建时冲掉等于让他的时间白花。新候选里跟它重复的那条会被跳过（`draftKey` 去重），
+ * 免得库里出现两条一样的。
  */
 export async function rebuildRefs(
   distillId: string,
   drafts: RefDraft[],
   force: boolean
-): Promise<{ count: number; skipped: boolean }> {
+): Promise<{ count: number; skipped: boolean; keptEdited: number }> {
   const existing = await store.listDistillRefs(distillId)
   if (!force && existing.some((ref) => Boolean(ref.acceptedAt))) {
-    return { count: 0, skipped: true }
+    return { count: 0, skipped: true, keptEdited: 0 }
   }
 
-  await Promise.all(existing.map((ref) => store.deleteDistillRef(ref.id)))
-  const refs = toRefs(distillId, drafts)
+  const kept = existing.filter((ref) => Boolean(ref.editedAt))
+  const keptKeys = new Set(kept.map((ref) => draftKey(ref)))
+  const fresh = drafts.filter((draft) => !keptKeys.has(draftKey(draft)))
+
+  await Promise.all(
+    existing.filter((ref) => !ref.editedAt).map((ref) => store.deleteDistillRef(ref.id))
+  )
+
+  const refs = toRefs(distillId, fresh)
   await store.saveDistillRefs(refs)
-  return { count: refs.length, skipped: false }
+  return { count: refs.length + kept.length, skipped: false, keptEdited: kept.length }
 }
 
 /**

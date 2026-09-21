@@ -16,7 +16,7 @@ import { countChars } from './text'
 import type { Card, ChapterPlan, DistillRef, ProjectBrief, ProjectState } from './types'
 import { CARD_KIND_LABEL } from './types'
 /* ★ 参照库（蒸馏）的注入点。挑条目的规则全在那边，这边只负责拼进提示词 */
-import { buildReferenceBlock, pickRefs } from './distill/inject'
+import { buildReferenceBlock, resolveRefs } from './distill/inject'
 
 /** 一次细纲跑几章 */
 export const DETAIL_BATCH = 3
@@ -574,17 +574,25 @@ export function buildDraftMessages(options: {
   /**
    * 参照库里**已经收下**的条目（v0.6.0）。
    *
-   * 传进来的是全部，具体用哪几条由 `pickRefs` 按本章细纲挑 ——
+   * 传进来的是全部，具体用哪几条由 `resolveRefs` 定 ——
+   * 默认按本章细纲自动挑；有 `refPins` 时**完全按他指定的那几条**。
    * 挑不出来的话这一层整个不出现。
    */
   references?: DistillRef[]
+  /**
+   * 领导手动挂靠的条目 id（v0.7.0）。见 `lib/distill/pins.ts`。
+   *
+   * ★ 有它就**不再自动匹配** —— 他亲手挑了哪几条，主笔就该只看那几条。
+   *   掺进去别的，他就没法通过「我挑了什么」预测「主笔看到了什么」。
+   */
+  refPins?: string[]
 }): ChatMessage[] {
   const { project, cards, plans, chapterNo, previousText = '', feedback } = options
   const targetWords = targetWordsOf(project)
   const plan = plans.find((item) => item.chapterNo === chapterNo)
   const tail = tailOf(previousText)
   const referenceBlock = buildReferenceBlock(
-    pickRefs(options.references ?? [], plan?.outline ?? '')
+    resolveRefs(options.references ?? [], plan?.outline ?? '', options.refPins ?? []).refs
   )
 
   const user = `请写第 ${chapterNo} 章的正文。

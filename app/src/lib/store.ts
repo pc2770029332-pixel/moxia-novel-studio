@@ -801,10 +801,14 @@ export async function deleteDistillRef(id: string): Promise<void> {
  * 只取 `acceptedAt` 有值的 —— 没点「收下」的不算数（墨匣铁律）。
  * 至于「哪些能进提示词」，由 `lib/distill/inject.ts` 按 `borrow` 再筛一遍
  * （D/E 级永远不进）。
+ *
+ * ⚠️ **被别名归并吸收掉的条目（`absorbedInto`）要排掉。**
+ * 它们还在库里（为的是能拆开还原），但它们的内容已经并进留下的那一条了 ——
+ * 不排掉的话，同一个人会被喂两遍，白占提示词的字数上限。
  */
 export async function listAcceptedRefs(): Promise<DistillRef[]> {
   const all = await idb.getAll<DistillRef>('distillRefs')
-  return all.filter((ref) => Boolean(ref.acceptedAt))
+  return all.filter((ref) => Boolean(ref.acceptedAt) && !ref.absorbedInto)
 }
 
 export async function listAliasCandidates(distillId: string): Promise<AliasCandidate[]> {

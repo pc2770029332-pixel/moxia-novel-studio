@@ -60,10 +60,14 @@ import {
   buildExtractMessages,
   EXTRACT_MAX_TOKENS,
   EXTRACT_TEMPERATURE,
+  flattenText,
   locate,
+  locateRange,
   normalizePayload,
+  normalizeText,
   parseLooseJson,
   repairTruncated,
+  unionPayload,
   verifyPayload,
   wantedKinds,
 } from '../src/lib/distill/extract'
@@ -72,10 +76,13 @@ import {
   applyGroups,
   borrowOf,
   canInject,
+  draftKey,
   mergeDeterministic,
+  mergeRefsByAlias,
   parseGroups,
   parseStructures,
   structureLeaks,
+  unmergeAlias,
   type ChunkPayload,
   type RefDraft,
 } from '../src/lib/distill/merge'
@@ -92,7 +99,9 @@ import {
   detectAxes,
   MAX_INJECT_CHARS,
   MAX_INJECT_REFS,
+  MAX_MANUAL_REFS,
   pickRefs,
+  resolveRefs,
 } from '../src/lib/distill/inject'
 
 const cases: { name: string; text: string; from: number; count: number; expect: string }[] = [
@@ -1722,6 +1731,276 @@ expect(
   '★ 传了参照但一条都对不上时，也不留空壳',
   !userTextOf(unmatchedRefMessages).includes('【写法参考】')
 )
+
+/* ============================================================
+   v0.7.0：归一化对照表 / 出处高亮 / 精档并集 / 手动挂靠 / 归并可拆
+   ============================================================ */
+
+/* ---- A. flattenText 必须和 normalizeText 逐字一致 ---- */
+/*
+ * ★ 这条是「出处高亮」的地基：高亮走 flattenText 的下标对照表，
+ *   而「算不算对得上」走 normalizeText。两边一旦不一致，就会出现
+ *   「校验说有、界面上说找不到」这种自相矛盾的界面 —— 领导会以为 AI 在编。
+ */
+const TRICKY: { name: string; text: string }[] = [
+  { name: '中文引号', text: '他说：「你来了。」' },
+  { name: '连续省略号', text: '雨……一直下。' },
+  { name: '破折号', text: '她笑了——很轻的那种——然后转身。' },
+  { name: '四个英文点', text: 'A....B' },
+  { name: '全角引号与单引号', text: '“引号”和‘单引号’还有＂全角＂' },
+  { name: '括号书名号', text: '（括号）《书名》' },
+  { name: '纯文字', text: '没有标点只有字' },
+  { name: '空白', text: '  有 空 白\n和 换 行  ' },
+  { name: '空串', text: '' },
+  { name: '只有标点', text: '——……「」' },
+  { name: '混合', text: '「……—」ＡＢ。' },
+]
+
+for (const item of TRICKY) {
+  const flat = flattenText(item.text)
+  expect(
+    `flattenText 与 normalizeText 一致（${item.name}）`,
+    flat.norm === normalizeText(item.text),
+    `${JSON.stringify(flat.norm)} ≠ ${JSON.stringify(normalizeText(item.text))}`
+  )
+  expect(
+    `对照表长度和归一化文本对得上（${item.name}）`,
+    flat.map.length === flat.norm.length,
+    `${flat.map.length} ≠ ${flat.norm.length}`
+  )
+}
+
+/* ---- B. 出处高亮：范围要正好落在那句原文上 ---- */
+
+const SRC =
+  '雨水顺着屋檐往下淌，老周把伞收起来，靠在门框上。他看了一眼巷口那盏坏了半年的路灯，没说话。'
+
+const hitExact = locateRange(SRC, '老周把伞收起来')
+expect('找得到原话', hitExact !== null)
+expect(
+  '高亮范围就是那句原文',
+  hitExact !== null && SRC.slice(hitExact.start, hitExact.end) === '老周把伞收起来'
+)
+
+/* 模型把「，」抄成了半角「,」—— 校验放行了，高亮也得跟得上 */
+const semiQuote = '他看了一眼巷口那盏坏了半年的路灯,没说话。'
+const hitSemi = locateRange(SRC, semiQuote)
+expect('标点被模型改过也能定位', hitSemi !== null)
+expect(
+  '定位到的是原文里那一段（不是空范围）',
+  hitSemi !== null && SRC.slice(hitSemi.start, hitSemi.end).includes('没说话')
+)
+
+expect('编的引用定位不到', locateRange(SRC, '这句话原文里根本没有出现过') === null)
+
+/*
+ * ★ 条目里存的出处引用是**截断过的**（末尾补一个「…」）。
+ * 拿带省略号的整句去原文里找，永远找不到 —— 原文里当然没有那个省略号。
+ * 这一条盯的就是它：不处理的话，界面上每条场景范文的出处都会显示「没找到位置」。
+ */
+const truncatedQuote = SRC.slice(0, 12) + '…'
+const hitTruncated = locateRange(SRC, truncatedQuote)
+expect('末尾带省略号的截断引用也能定位', hitTruncated !== null)
+expect(
+  '截断引用定位到的是它前半段',
+  hitTruncated !== null && SRC.slice(hitTruncated.start, hitTruncated.end) === SRC.slice(0, 12)
+)
+
+expect(
+  'locate 和 locateRange 判断一致（能对上）',
+  locate(SRC, semiQuote) === (locateRange(SRC, semiQuote) !== null)
+)
+expect(
+  'locate 和 locateRange 判断一致（对不上）',
+  locate(SRC, '编的') === (locateRange(SRC, '编的') !== null)
+)
+
+/* ---- C. 「精」档并集：两遍的结果要并起来，而且缺的字段要补上 ---- */
+
+const passOne = {
+  characters: [
+    { name: '老周', role: '看门人', traits: ['话少'], deeds: [], quote: 'q1' },
+  ],
+  world: [],
+  scenes: [],
+  causals: [],
+  events: [],
+}
+const passTwo = {
+  characters: [
+    { name: '老周', role: '', traits: ['记性好'], deeds: ['守了十年门'], quote: '' },
+    { name: '陈默', role: '查案', traits: [], deeds: [], quote: 'q2' },
+  ],
+  world: [],
+  scenes: [],
+  causals: [],
+  events: [],
+}
+
+const unioned = unionPayload(passOne, passTwo)
+expect('同一个人不会因为抽了两遍变成两条', unioned.characters.length === 2)
+expect(
+  '两遍的性格合起来了',
+  unioned.characters[0].traits.includes('话少') && unioned.characters[0].traits.includes('记性好')
+)
+expect('第一遍缺的事迹被第二遍补上了', unioned.characters[0].deeds.includes('守了十年门'))
+expect('第一遍有的字段没被第二遍的空值冲掉', unioned.characters[0].role === '看门人')
+expect(
+  '第二遍才抽到的人留下来了',
+  unioned.characters.some((item) => item.name === '陈默')
+)
+
+const sceneThin = { sceneType: '对峙', func: '反转揭示', situation: '', excerpt: '同一段原文', craft: '' }
+const sceneRich = { ...sceneThin, craft: '最后三句才放真相' }
+const unionedScenes = unionPayload(
+  { characters: [], world: [], scenes: [sceneThin], causals: [], events: [] },
+  { characters: [], world: [], scenes: [sceneRich], causals: [], events: [] }
+)
+expect('同一段原文只留一条场景范文', unionedScenes.scenes.length === 1)
+expect('补上了第二遍才有的「好在哪」', unionedScenes.scenes[0].craft === '最后三句才放真相')
+
+/* ---- D. 去重键：同一件事算一个键，不同的算两个 ---- */
+
+const keyedScene = refOf({ kind: 'scene', body: '同一段原文' })
+expect('同一个键算两次一样', draftKey(keyedScene) === draftKey({ ...keyedScene }))
+expect(
+  '不同的场景范文键不一样',
+  draftKey(keyedScene) !== draftKey(refOf({ kind: 'scene', body: '另一段原文' }))
+)
+expect(
+  '人物按名字算键（空格和标点不影响）',
+  draftKey(refOf({ kind: 'character', title: '老 周', body: '身份：看门人' })) ===
+    draftKey(refOf({ kind: 'character', title: '老周', body: '身份：守夜的' }))
+)
+
+/* ---- E. 手动挂靠 ---- */
+
+const refScene = refOf({ sceneType: '对峙', func: '反转揭示', craft: '场面范文的写法' })
+const refOther = refOf({ sceneType: '表白', func: '甜蜜', craft: '表白场面的写法' })
+const refWorld = refOf({ kind: 'world', borrow: 'D', title: '城西仓库', craft: '' })
+const REF_OUTLINE = '第 1 章：陈默在仓库和老周对峙，最后反转揭示真相。'
+
+const autoPick = resolveRefs([refScene, refOther, refWorld], REF_OUTLINE, [])
+expect('自动匹配挑中场面类型对得上的那条', autoPick.refs.some((r) => r.id === refScene.id))
+expect('自动匹配不挑跟细纲对不上的', !autoPick.refs.some((r) => r.id === refOther.id))
+expect('自动匹配不算「手动」', autoPick.manual === false)
+
+const manualPick = resolveRefs([refScene, refOther, refWorld], REF_OUTLINE, [refOther.id])
+expect(
+  '★ 手动挂靠完全按他挑的来（不掺自动匹配的）',
+  manualPick.manual === true &&
+    manualPick.refs.length === 1 &&
+    manualPick.refs[0].id === refOther.id
+)
+
+const blockedPick = resolveRefs([refScene, refOther, refWorld], REF_OUTLINE, [refWorld.id])
+expect(
+  '★ 手动挂靠也要过红线：D 级（世界观）挑不了',
+  blockedPick.refs.length === 0 && blockedPick.droppedPins === 1
+)
+
+const stalePick = resolveRefs([refScene], REF_OUTLINE, ['r-已经删掉的'])
+expect(
+  '挂靠指向已删的条目时，报出来而不是静默少一条',
+  stalePick.refs.length === 0 && stalePick.droppedPins === 1
+)
+
+const pendingRef = refOf({ sceneType: '对峙', func: '反转揭示' })
+const pendingPick = resolveRefs(
+  [{ ...pendingRef, acceptedAt: undefined }],
+  REF_OUTLINE,
+  [pendingRef.id]
+)
+expect(
+  '★ 没收下的条目挂靠也进不去（铁律优先于他的选择）',
+  pendingPick.refs.length === 0 && pendingPick.droppedPins === 1
+)
+
+const absorbedRef = refOf({ sceneType: '对峙', func: '反转揭示' })
+const absorbedPick = resolveRefs(
+  [{ ...absorbedRef, absorbedInto: 'r-别的一条' }],
+  REF_OUTLINE,
+  [absorbedRef.id]
+)
+expect('被别名并掉的条目挂靠也进不去', absorbedPick.refs.length === 0 && absorbedPick.droppedPins === 1)
+
+const manyRefs = Array.from({ length: MAX_MANUAL_REFS + 3 }, (_, i) =>
+  refOf({ sceneType: '对峙', func: '反转揭示', craft: `第${i}条的写法` })
+)
+const tooMany = resolveRefs(manyRefs, REF_OUTLINE, manyRefs.map((r) => r.id))
+expect(
+  `手动挂靠也封顶（最多 ${MAX_MANUAL_REFS} 条）`,
+  tooMany.refs.length === MAX_MANUAL_REFS && tooMany.droppedPins === 3
+)
+
+/* 挂靠的那条要**真的**进主笔提示词 —— 包括跟细纲对不上的那种 */
+const pinCraft = '表白场面的写法'
+const pinnedMessages = buildDraftMessages({
+  project: draftProject,
+  cards,
+  plans: draftPlans,
+  chapterNo: 3,
+  references: [refOther],
+  refPins: [refOther.id],
+})
+expect(
+  '★ 手动挂靠压过自动匹配：跟细纲对不上的那条也进得去',
+  userTextOf(pinnedMessages).includes('【写法参考】') &&
+    userTextOf(pinnedMessages).includes(pinCraft)
+)
+expect(
+  '（反证）不挂靠时它进不去 —— 证明上面那条是挂靠的功劳',
+  !userTextOf(
+    buildDraftMessages({
+      project: draftProject,
+      cards,
+      plans: draftPlans,
+      chapterNo: 3,
+      references: [refOther],
+    })
+  ).includes('【写法参考】')
+)
+
+/* ---- F. 别名归并：能拆开 ---- */
+
+const nameA = refOf({ kind: 'character', borrow: 'B', title: '老周', craft: '' })
+const nameB = refOf({ kind: 'character', borrow: 'B', title: '周老头', craft: '' })
+const mergedAlias = mergeRefsByAlias([nameA, nameB], ['老周', '周老头'])
+expect('凑齐两条才并', mergedAlias !== null)
+expect('并出来一条，原来两条都被吸收', mergedAlias !== null && mergedAlias.absorbed.length === 2)
+expect(
+  '★ 并出来的那条拿新 id，原来两条的原样都在（这样才能拆开）',
+  mergedAlias !== null &&
+    mergedAlias.merged.id !== nameA.id &&
+    mergedAlias.merged.id !== nameB.id &&
+    mergedAlias.absorbed.some((ref) => ref.id === nameA.id) &&
+    mergedAlias.absorbed.some((ref) => ref.id === nameB.id) &&
+    mergedAlias.absorbed.every((ref) => ref.body === nameA.body)
+)
+
+if (mergedAlias) {
+  const absorbedList = mergedAlias.absorbed.map((ref) => ({
+    ...ref,
+    absorbedInto: mergedAlias.merged.id,
+  }))
+  const pool = [mergedAlias.merged, ...absorbedList]
+
+  /* 合并之后被吸收的那条不该再被算作「可用的」 */
+  expect(
+    '被并掉的那条不再进提示词',
+    resolveRefs(absorbedList, REF_OUTLINE, []).refs.length === 0
+  )
+
+  const restored = unmergeAlias(pool, mergedAlias.merged.id)
+  expect('拆开之后合成的那条没了', !restored.some((ref) => ref.id === mergedAlias.merged.id))
+  expect(
+    '拆开之后原来两条都回来了',
+    restored.length === 2 &&
+      restored.some((ref) => ref.id === nameA.id) &&
+      restored.some((ref) => ref.id === nameB.id)
+  )
+  expect('拆开之后「被并」的标记清掉了', restored.every((ref) => !ref.absorbedInto))
+}
 
 console.log(bad === 0 ? '\n全部通过' : `\n有 ${bad} 处不对`)
 process.exit(bad === 0 ? 0 : 1)

@@ -108,6 +108,8 @@ export function DistillImport() {
   }
 
   const chars = decoded?.text.replace(/\s+/g, '').length ?? 0
+  /** ★ 「精」档一块抽两遍，调用次数是标准档的两倍。这里要跟着变，不能写死 */
+  const passes = depth === 'deep' ? 2 : 1
 
   return (
     <div className="app">
@@ -247,9 +249,12 @@ export function DistillImport() {
             <div className="list">
               <div className="row" style={{ display: 'block' }}>
                 <div className="row__label">
-                  大约 <b>{split ? split.chunks.length : 0}</b> 次 AI 调用
+                  大约 <b>{split ? split.chunks.length * passes : 0}</b> 次 AI 调用
                 </div>
                 <div className="row__hint">
+                  {passes > 1
+                    ? `「精」档每一块要抽两遍（${split ? split.chunks.length : 0} 块 × 2），所以是标准档的两倍。`
+                    : ''}
                   一次跑 {EXTRACT_CONCURRENCY} 块，中途可以暂停、可以锁屏跑。
                   单块失败不会中断整批，跑完可以单独重跑那几块。
                 </div>
