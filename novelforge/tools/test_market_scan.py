@@ -62,6 +62,10 @@ def main() -> None:
     qh = '<h2><a href="//a.qidian.com">书名甲</a></h2><h2><a href="#">书名乙</a></h2>'
     rows = ms.parse_qidian_html(qh)
     ok(len(rows) == 2 and rows[0]["name_raw"] == "书名甲", "起点离线解析")
+    # 榜类型对应关系：番茄 URL 里 1 = 新书榜（30 万字以下）、2 = 阅读榜。
+    # 这两个标签曾经写反过（2026-12-06 实测纠正），留一条断言钉死。
+    ok(ms.RANK_TYPES.get("1") == "新书榜" and ms.RANK_TYPES.get("2") == "阅读榜",
+       "榜类型 1=新书榜 / 2=阅读榜")
     print(f"\n结果：{PASS}/{PASS} 项通过")
 
 
