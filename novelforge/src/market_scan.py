@@ -37,6 +37,7 @@ from typing import Any, Callable
 import httpx
 
 from .fanqie_font import decode as decode_font
+from .market_score import score_books, trope_stats
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36")
@@ -252,12 +253,26 @@ def parse_qidian_html(html: str) -> list[dict]:
 
 # ============================================================ 聚合
 def aggregate(books: list[dict]) -> dict:
-    """题材分布 / 热度分布 / 字数分布 / 多榜重合。"""
+    """题材分布 / 热度分布 / 字数分布 / 多榜重合。
+
+    ★ 男女频分类名会撞车（两边都有「科幻末世」），所以只扫一个频道时用分类名，
+      两个频道都扫时自动加前缀「男频·」「女频·」，避免两行被合并成一行。
+    """
+    genders = {b.get("gender") for b in books if b.get("gender") is not None}
+    show_gender = len(genders) > 1
+
+    def label_for(book: dict, cat: str) -> str:
+        gender = book.get("gender")
+        if show_gender and gender is not None:
+            return f"{GENDERS.get(gender, str(gender))}·{cat}"
+        return cat
+
     cat_count: Counter = Counter()
     cat_reading: dict[str, list[float]] = defaultdict(list)
     cat_words: dict[str, list[float]] = defaultdict(list)
     cat_done: Counter = Counter()
     cat_rank: dict[str, Counter] = defaultdict(Counter)
+    cat_meta: dict[str, dict] = {}
 
     name_of: dict[str, str] = {}
     cat_of: dict[str, set[str]] = defaultdict(set)
@@ -268,18 +283,20 @@ def aggregate(books: list[dict]) -> dict:
         ranks = list(dict.fromkeys(b.get("ranks") or []))
         name_of.setdefault(b["id"], b.get("name_raw") or "")
         for cat in cats:
-            cat_count[cat] += 1
+            label = label_for(b, cat)
+            cat_meta.setdefault(label, {"name": cat, "gender": b.get("gender")})
+            cat_count[label] += 1
             if b.get("reading_wan"):
-                cat_reading[cat].append(float(b["reading_wan"]))
+                cat_reading[label].append(float(b["reading_wan"]))
             if b.get("word_wan"):
-                cat_words[cat].append(float(b["word_wan"]))
+                cat_words[label].append(float(b["word_wan"]))
             if "完结" in (b.get("status") or ""):
-                cat_done[cat] += 1
-            for label in ranks:
-                cat_rank[cat][label] += 1
-            cat_of[b["id"]].add(cat)
-            for label in ranks:
-                label_of[b["id"]].add(f"{cat}·{label}")
+                cat_done[label] += 1
+            for rank_label in ranks:
+                cat_rank[label][rank_label] += 1
+            cat_of[b["id"]].add(label)
+            for rank_label in ranks:
+                label_of[b["id"]].add(f"{label}·{rank_label}")
 
     distribution = []
     for cat, count in cat_count.most_common():
@@ -287,6 +304,8 @@ def aggregate(books: list[dict]) -> dict:
         words = cat_words[cat]
         distribution.append({
             "category": cat,
+            "name": cat_meta[cat]["name"],
+            "gender": cat_meta[cat]["gender"],
             "books": count,
             "avg_reading_wan": round(sum(readings) / len(readings), 1) if readings else None,
             "max_reading_wan": round(max(readings), 1) if readings else None,
@@ -322,7 +341,8 @@ def to_json_safe(agg: dict) -> dict:
     return out
 
 
-def render(agg: dict, notes: list[str]) -> str:
+def render(agg: dict, notes: list[str], picks: list[dict] | None = None,
+           trend: dict | None = None) -> str:
     lines = ["# 扫榜 · 题材分布", "",
              "> 榜单头部才有判断价值：每个分类抓「阅读榜」+「新书榜」各 10 本；"
              "单本排名只是线索，重复模式才是趋势。", ""]
@@ -341,6 +361,40 @@ def render(agg: dict, notes: list[str]) -> str:
             f"{ranks.get('阅读榜', 0)} | {ranks.get('新书榜', 0)} |"
         )
 
+    if picks:
+        lines += ["", f"## 值得拆的样本（Top {min(10, len(picks))}）", "",
+                  "> 按「仿写适合度」打分：体量、在读、更新活跃、题材吸量、套路密度、金手指清晰度。"
+                  "**只是排序工具，不能代替你自己翻两章。**", "",
+                  "| # | 书名 | 分类 | 分 | 字数（万） | 在读（万） | 状态 |",
+                  "|---:|---|---|---:|---:|---:|---|"]
+        for index, book in enumerate(picks[:10], 1):
+            lines.append(
+                f"| {index} | {book.get('name_raw') or book['id']} | "
+                f"{(book.get('categories') or ['—'])[0]} | {book.get('score')} | "
+                f"{book.get('word_wan') or '—'} | {book.get('reading_wan') or '—'} | "
+                f"{book.get('status') or '—'} |"
+            )
+
+    if trend and trend.get("prev_id"):
+        lines += ["", f"## 跟上一份比（{trend['prev_id']}）"]
+        if trend.get("new_books"):
+            lines.append("")
+            lines.append(f"**新上榜 {len(trend['new_books'])} 本**，前 8：")
+            for item in trend["new_books"][:8]:
+                lines.append(f"- {item['name']}（{item['category']}·{item['rank']}）")
+        if trend.get("gone_books"):
+            lines.append("")
+            lines.append(f"**掉榜 {len(trend['gone_books'])} 本**，前 8：")
+            for item in trend["gone_books"][:8]:
+                lines.append(f"- {item['name']}（{item['category']}）")
+        moved = [c for c in (trend.get("categories") or []) if c.get("delta_avg")]
+        if moved:
+            lines += ["", "**题材涨跌**（在读均值）：", ""]
+            for item in sorted(moved, key=lambda x: -(x["delta_avg"] or 0))[:10]:
+                arrow = "↑" if item["delta_avg"] > 0 else "↓"
+                lines.append(f"- {item['category']} {arrow} {abs(item['delta_avg'])} 万"
+                             f"（现在 {item['avg_reading']} 万）")
+
     overlap = agg.get("overlap_books") or []
     lines += ["", f"## 多榜重合（出现在 ≥2 个榜，共 {len(overlap)} 本）"]
     if overlap:
@@ -356,6 +410,124 @@ def render(agg: dict, notes: list[str]) -> str:
 
     lines += ["", f"合计去重 {agg['total_books']} 本（原始行 {agg['total_rows']} 条）。"]
     return "\n".join(lines) + "\n"
+
+
+# ============================================================
+#  多日趋势差分
+# ============================================================
+def find_previous(out_dir: Path) -> Path | None:
+    """找同一目录下、比当前这次更早的最近一份快照（按目录名排序，名就是时间戳）。"""
+    root = out_dir.parent
+    if not root.exists():
+        return None
+    candidates = [
+        p for p in root.iterdir()
+        if p.is_dir() and p.name < out_dir.name and (p / "books.json").exists()
+    ]
+    return max(candidates, key=lambda p: p.name) if candidates else None
+
+
+def _cat_key(book: dict) -> tuple:
+    """趋势对比用的分类键：男女频同名分类不能混在一起。"""
+    cats = book.get("categories") or [""]
+    return (book.get("gender"), cats[0])
+
+
+def diff_books(prev: list[dict], cur: list[dict], prev_id: str = "") -> dict:
+    """跟上一次快照比：谁新上榜、谁掉榜、各题材在读均值涨跌多少。
+
+    ⚠️ 两次扫描的分类集合可能不一样（比如这次只扫了男频），
+       所以只比「两次都有的分类」，新出现的分类单独列在 `new_categories`。
+    """
+    if not prev:
+        return {"prev_id": "", "categories": [], "ambiguous": [], "new_books": [], "gone_books": [],
+                "new_categories": [], "comparable": False}
+
+    prev_by = {b["id"]: b for b in prev}
+    cur_by = {b["id"]: b for b in cur}
+
+    def label(book: dict) -> str:
+        cats = book.get("categories") or [""]
+        gender = book.get("gender")
+        prefix = GENDERS.get(gender, "") if gender is not None else ""
+        return f"{prefix}·{cats[0]}" if prefix else cats[0]
+
+    new_books = [
+        {"id": b["id"], "name": b.get("name_raw") or b["id"], "category": label(b),
+         "rank": "、".join(b.get("ranks") or []), "reading_wan": b.get("reading_wan")}
+        for b in cur if b["id"] not in prev_by
+    ]
+    gone_books = [
+        {"id": b["id"], "name": b.get("name_raw") or b["id"], "category": label(b)}
+        for b in prev if b["id"] not in cur_by
+    ]
+
+    def avg_by_cat(rows: list[dict]) -> dict[tuple, float]:
+        buckets: dict[tuple, list[float]] = defaultdict(list)
+        for b in rows:
+            if b.get("reading_wan"):
+                buckets[_cat_key(b)].append(float(b["reading_wan"]))
+        return {k: sum(v) / len(v) for k, v in buckets.items()}
+
+    prev_avg = avg_by_cat(prev)
+    cur_avg = avg_by_cat(cur)
+
+    def match(key: tuple, pool: dict) -> tuple | None:
+        """把 `(频道, 分类)` 键对到 pool 里的键上。
+
+        ★ 为什么要兜底：20261206-190423 及更早的快照没记 `gender`（当时只扫男频），
+          键是 `(None, 分类)`。严格按元组比会让「分类涨跌」永远 0 条 —— 2026-12-06 实测踩到。
+          所以同分类名时按名字匹配；但同名分类在两个频道都出现就不猜，
+          宁可漏比一次，也不要把男频的涨跌算到女频头上。
+        """
+        if key in pool:
+            return key
+        _, cat = key
+        same = [k for k in pool if k[1] == cat]
+        return same[0] if len(same) == 1 else None
+
+    # 一个旧键被两个新键同时认领（男女频都有「悬疑脑洞」，旧快照又没记频道）
+    # → 分不清这份旧数据是谁的，两边都跳过。宁可少比一条，不能给假涨跌。
+    claims: dict[tuple, list[tuple]] = defaultdict(list)
+    for key in cur_avg:
+        pk = match(key, prev_avg)
+        if pk is not None:
+            claims[pk].append(key)
+
+    categories = []
+    skipped: list[str] = []
+    for key in cur_avg:
+        pk = match(key, prev_avg)
+        gender, cat = key
+        if pk is None:
+            continue
+        if len(claims[pk]) > 1:
+            skipped.append(f"{GENDERS.get(gender, '')}·{cat}" if gender is not None else cat)
+            continue
+        categories.append({
+            "category": f"{GENDERS.get(gender, '')}·{cat}" if gender is not None else cat,
+            "name": cat,
+            "gender": gender,
+            "avg_reading": round(cur_avg[key], 1),
+            "prev_avg_reading": round(prev_avg[pk], 1),
+            "delta_avg": round(cur_avg[key] - prev_avg[pk], 1),
+        })
+    categories.sort(key=lambda x: -abs(x["delta_avg"]))
+
+    new_categories = [
+        {"category": f"{GENDERS.get(g, '')}·{c}" if g is not None else c, "name": c}
+        for (g, c) in cur_avg if match((g, c), prev_avg) is None
+    ]
+
+    return {
+        "prev_id": prev_id,
+        "comparable": True,
+        "categories": categories,
+        "ambiguous": skipped,
+        "new_books": new_books,
+        "gone_books": gone_books,
+        "new_categories": new_categories,
+    }
 
 
 # ============================================================
@@ -410,8 +582,14 @@ async def fetch_fanqie(
             if not cats:
                 notes.append(f"{GENDERS.get(gender, gender)}：没解析到分类，跳过。")
                 continue
-            picked = {cid: name for cid, name in cats.items()
-                      if not wanted or name in wanted or cid in wanted}
+            # 过滤条件三种写法都认：
+            #   `1:1014`  频道:分类id —— 界面用这个，男女频同名分类不会串（两边都有「科幻末世」）
+            #   `都市高武` 分类名 —— 命令行 --tabs 用这个，够方便
+            #   `1014`    分类 id
+            picked = {
+                cid: name for cid, name in cats.items()
+                if not wanted or f"{gender}:{cid}" in wanted or name in wanted or cid in wanted
+            }
             if wanted and not picked:
                 continue
             meta["categories"][GENDERS.get(gender, str(gender))] = list(picked.values())
@@ -443,6 +621,10 @@ async def fetch_fanqie(
                     if not rows:
                         failures.append(f"{name}·{label}(页面结构变了)")
                         return
+                    # 频道要记在书上：男女频有同名分类（两边都有「科幻末世」），
+                    # 不记频道的话聚合时会把两边的书合成一行。
+                    for row in rows:
+                        row["gender"] = gender
                     books.extend(rows)
                 except Exception as exc:  # 单页失败不拖垮整轮
                     failures.append(f"{name}·{label}({type(exc).__name__})")
@@ -469,23 +651,49 @@ async def fetch_fanqie(
 
 
 def write_outputs(books: list[dict], notes: list[str], out_dir: Path, meta: dict) -> dict:
-    """把结果落盘：books.json（给程序）+ 题材分布.md（给人看）。"""
+    """把结果落盘：books.json（给程序）+ 题材分布.md（给人看）。
+
+    落盘前做两件事（都是 2026-12-06 加的）：
+    1. **跟上一份快照对比** —— 谁新上榜、谁掉榜、哪个题材涨了。
+       没有上一份就跳过（`trend.prev_id` 为空），不报错。
+    2. **给每本打「仿写适合度」分** —— 见 `market_score.py`。
+    """
     if not books:
         raise RuntimeError("没有抓到任何书目")
+
+    today = datetime.date.today().isoformat()
+    prev_path = find_previous(out_dir)
+    prev_books: list[dict] = []
+    if prev_path:
+        try:
+            prev_books = json.loads((prev_path / "books.json").read_text(encoding="utf-8")).get("books") or []
+        except (OSError, json.JSONDecodeError):
+            prev_books = []
+    trend = diff_books(prev_books, books, prev_path.name if prev_path else "")
+
+    # 打分（原地写回 score / s_* 字段），seen_before 用来给「连续在榜」加分
+    scored = score_books(books, today, {b["id"] for b in prev_books})
+    # 候选书单：非虚构（出版实操类）剔掉 —— 它们没有人物和情节线，拆不出东西
+    picks = [b for b in scored if not b.get("nonfiction")][:30]
+
     agg = aggregate(books)
     safe = to_json_safe(agg)
     out_dir.mkdir(parents=True, exist_ok=True)
     payload = {
         "books": books,
         "aggregate": safe,
+        "picks": picks,
+        "trend": trend,
+        "tropes": trope_stats(books),
         "notes": notes,
         "meta": {**meta, "scanned_at": datetime.datetime.now().isoformat(timespec="seconds")},
     }
     (out_dir / "books.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    text = render(agg, notes)
+    text = render(agg, notes, picks, trend)
     (out_dir / "题材分布.md").write_text(text, encoding="utf-8")
-    return {"dir": str(out_dir), "aggregate": safe, "markdown": text,
+    return {"dir": str(out_dir), "aggregate": safe, "markdown": text, "picks": picks,
+            "trend": trend, "tropes": payload["tropes"],
             "books": books, "notes": notes, "count": len(books)}
 
 

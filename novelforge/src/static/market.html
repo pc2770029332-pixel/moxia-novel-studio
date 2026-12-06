@@ -6,15 +6,22 @@
 <title>扫榜选题 · NovelForge</title>
 <link rel="stylesheet" href="/style.css">
 <style>
-  /* 这两张表列多、名字长：表头不换行，书名那一列允许折行，窄屏可横向滚动 */
-  #table, #books { overflow-x: auto; }
-  #table table, #books table { font-size: 12.5px; }
-  #table th, #table td { white-space: nowrap; padding: 5px 9px; }
+  /* 这几张表列多、名字长：表头不换行，书名那一列允许折行，窄屏可横向滚动 */
+  #table, #books, #picks { overflow-x: auto; }
+  #table table, #books table, #picks table { font-size: 12.5px; }
+  #table th, #table td, #picks th, #picks td { white-space: nowrap; padding: 5px 9px; }
   #books th, #books td { padding: 5px 9px; }
   #books th { white-space: nowrap; }
   #books td:first-child { min-width: 220px; }
   /* 全局 select 是 width:100%，放在筛选条里会各占一行，这里收回来自适应 */
-  #book-cat, #book-rank { width: auto; min-width: 132px; flex: 0 0 auto; }
+  #book-cat, #book-rank, #book-sort { width: auto; min-width: 132px; flex: 0 0 auto; }
+  /* 涨红跌绿（中国习惯） */
+  .up { color: var(--err); font-weight: 600; }
+  .down { color: var(--ok); font-weight: 600; }
+  .flat { color: var(--muted); }
+  .score { font-weight: 700; }
+  .chip-group { margin-top: 8px; }
+  .chip-group-title { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
 </style>
 <script>(function(){try{var m=localStorage.getItem("novelforge-theme")||"auto";if(m==="dark"||m==="light")document.documentElement.setAttribute("data-theme",m);}catch(e){}})();</script>
 </head>
@@ -35,8 +42,8 @@
 <div class="container">
   <div class="page-head">
     <h1>📊 扫榜选题</h1>
-    <p>抓番茄榜单，看「现在什么题材在读量高」。每个分类抓「阅读榜」+「新书榜」各 10 本，去重后最多 20 本 ——
-       阅读榜代表「现在什么最火」，新书榜（30 万字以下）代表「新人还有没有位置」。</p>
+    <p>抓番茄榜单，回答三个问题：<b>现在什么题材火</b>、<b>比上次涨了还是跌了</b>、<b>哪本值得拆着学</b>。
+       每个分类抓「阅读榜」（30 万字以上，现在最火）+「新书榜」（30 万字以下，新人还有没有位置）各 10 本。</p>
   </div>
 
   <div class="grid cols-2">
@@ -46,12 +53,12 @@
       <select id="gender">
         <option value="1" selected>男频（默认）</option>
         <option value="0">女频</option>
-        <option value="all">男女频都扫（耗时翻倍）</option>
+        <option value="all">男女频都扫（页数翻倍，约 2 分钟）</option>
       </select>
 
       <label>扫哪些分类</label>
       <div class="hint" id="cats-hint">正在读取分类表…</div>
-      <div class="chips" id="cats"></div>
+      <div id="cats"></div>
       <div class="row" style="margin-top:8px">
         <button class="btn sm" id="cat-all">全选</button>
         <button class="btn sm" id="cat-none">清空</button>
@@ -60,7 +67,7 @@
       <div class="row" style="margin-top:12px">
         <button class="btn primary" id="start">🚀 开始扫榜</button>
       </div>
-      <div class="hint">不选任何分类 = 扫该频道全部分类。男频一轮大约 20~40 秒。</div>
+      <div class="hint">不选任何分类 = 扫该频道全部分类。男频 19 个分类约 30 秒，男女频都扫约 2 分钟。</div>
 
       <div id="progress-wrap" style="margin-top:12px">
         <div class="empty">尚未开始</div>
@@ -77,8 +84,21 @@
 
   <div class="card" style="margin-top:16px">
     <h2>题材热度</h2>
-    <div class="hint" style="margin-bottom:6px">按「在读均值」排序。阅读榜 = 现在什么最火；新书榜 = 30 万字以下，新人还有没有位置。</div>
+    <div class="hint" style="margin-bottom:6px">按「在读均值」排序。「比上次」是跟上一次快照比的涨跌（涨红跌绿）。</div>
     <div class="md-body" id="table"><div class="empty">还没有数据</div></div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h2>值得拆的样本</h2>
+    <div class="hint" style="margin-bottom:6px">按「仿写适合度」打分：体量、在读、更新活跃、题材吸量、套路密度、金手指清晰度。
+      <b>这是排序工具，不是判决</b> —— 分高的不一定适合你，翻两章再定。出版实操类（非虚构）已剔除。</div>
+    <div class="md-body" id="picks"><div class="empty">还没有数据</div></div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h2>跟上次比</h2>
+    <div class="hint" style="margin-bottom:8px">新上榜 = 上次没有、这次有了；掉榜 = 上次有、这次没了。</div>
+    <div id="trend"><div class="empty">还没有数据</div></div>
   </div>
 
   <div class="card" style="margin-top:16px">
@@ -96,6 +116,11 @@
         <option value="阅读榜">只看阅读榜</option>
         <option value="新书榜">只看新书榜</option>
       </select>
+      <select id="book-sort">
+        <option value="score">按仿写分</option>
+        <option value="reading">按在读</option>
+        <option value="words">按字数</option>
+      </select>
       <span class="grow"></span>
       <span class="meta" id="book-count"></span>
     </div>
@@ -112,9 +137,10 @@
 <script src="/app.js"></script>
 <script>
 let current = null;        // 当前展示的 books.json 内容
-let picked = new Set();    // 选中的分类名（空 = 全部）
+let picked = new Set();    // 选中的分类，存 "频道:分类id"（男女频同名分类不会串）
+let catGroups = [];        // [{gender, label, cats:[{id,name}]}]
+let catCache = {};         // gender -> cats
 let pollTimer = null;
-let catCache = {};         // { 1: [...], 0: [...] }
 
 function num(v, digits) {
   if (v === null || v === undefined || v === "") return "—";
@@ -128,46 +154,78 @@ function pct(v) {
   return Math.round(Number(v) * 100) + "%";
 }
 
+/* 分类显示名：男女频有同名分类（两边都有「科幻末世」），不标频道会看混。
+   旧快照里的书没有 gender 字段，这时只显示分类名。 */
+function catLabel(b) {
+  const cat = (b.categories || [])[0] || "—";
+  if (b.gender === 1) return "男频·" + cat;
+  if (b.gender === 0) return "女频·" + cat;
+  return cat;
+}
+
+/* 涨红跌绿 —— 中国习惯，跟股票一致 */
+function deltaCell(v) {
+  if (v === null || v === undefined) return '<span class="flat">—</span>';
+  const n = Number(v);
+  if (!isFinite(n) || n === 0) return '<span class="flat">持平</span>';
+  return n > 0
+    ? '<span class="up">↑ ' + n.toFixed(1) + "</span>"
+    : '<span class="down">↓ ' + Math.abs(n).toFixed(1) + "</span>";
+}
+
 /* ---------------------------------------------------------------- 分类表 */
-async function loadCategories(gender) {
-  const box = $("cats"), hint = $("cats-hint");
-  if (catCache[gender]) { renderCats(catCache[gender], hint, box); return; }
+async function getCats(gender) {
+  if (catCache[gender]) return catCache[gender];
+  const data = await API.get("/api/market/categories?gender=" + gender);
+  catCache[gender] = data.categories || [];
+  return catCache[gender];
+}
+
+async function loadCategories(sel) {
+  const genders = sel === "all" ? [1, 0] : [parseInt(sel, 10)];
+  const hint = $("cats-hint");
   hint.textContent = "正在读取分类表…";
-  box.innerHTML = "";
+  $("cats").innerHTML = "";
+  catGroups = [];
   try {
-    const data = await API.get("/api/market/categories?gender=" + gender);
-    catCache[gender] = data.categories || [];
-    renderCats(catCache[gender], hint, box);
+    for (let i = 0; i < genders.length; i += 1) {
+      const g = genders[i];
+      const cats = await getCats(g);
+      catGroups.push({ gender: g, label: g === 1 ? "男频" : "女频", cats: cats });
+    }
+    renderCats();
   } catch (e) {
     hint.textContent = "分类表读不到（" + e.message + "），可以不选，直接扫全部分类。";
   }
 }
 
-function renderCats(cats, hint, box) {
-  if (!cats.length) { hint.textContent = "没读到分类表，直接扫全部分类即可。"; return; }
-  hint.textContent = "共 " + cats.length + " 个分类，点一下切换；不选 = 全部";
-  box.innerHTML = cats.map(function (c) {
-    const on = picked.has(c.name) ? " chip--on" : "";
-    return '<button type="button" class="chip' + on + '" data-cat="' + esc(c.name) + '">'
-      + esc(c.name) + "</button>";
+function renderCats() {
+  const hint = $("cats-hint");
+  const box = $("cats");
+  const total = catGroups.reduce(function (n, g) { return n + g.cats.length; }, 0);
+  if (!total) { hint.textContent = "没读到分类表，直接扫全部分类即可。"; return; }
+  hint.textContent = "共 " + total + " 个分类，点一下切换；不选 = 全部";
+  box.innerHTML = catGroups.map(function (group) {
+    const chips = group.cats.map(function (c) {
+      const key = group.gender + ":" + c.id;
+      const on = picked.has(key) ? " chip--on" : "";
+      return '<button type="button" class="chip' + on + '" data-cat="' + esc(key) + '">'
+        + esc(c.name) + "</button>";
+    }).join("");
+    const title = catGroups.length > 1
+      ? '<div class="chip-group-title">' + esc(group.label) + "</div>" : "";
+    return '<div class="chip-group">' + title + '<div class="chips">' + chips + "</div></div>";
   }).join("");
 }
 
-function toggleCat(name) {
-  if (picked.has(name)) picked.delete(name); else picked.add(name);
-  const box = $("cats");
-  const buttons = box ? box.querySelectorAll("[data-cat]") : [];
+function toggleCat(key) {
+  if (picked.has(key)) picked.delete(key); else picked.add(key);
+  const buttons = $("cats").querySelectorAll("[data-cat]");
   for (let i = 0; i < buttons.length; i += 1) {
     const el = buttons[i];
-    const isOn = picked.has(el.getAttribute("data-cat"));
-    if (el.classList) el.classList.toggle("chip--on", isOn);
+    const on = picked.has(el.getAttribute("data-cat"));
+    if (el.classList) el.classList.toggle("chip--on", on);
   }
-}
-
-function pickedList() {
-  const out = [];
-  picked.forEach(function (name) { out.push(name); });
-  return out;
 }
 
 /* ---------------------------------------------------------------- 进度 */
@@ -190,9 +248,10 @@ function renderProgress(job) {
 }
 
 async function startScan() {
-  const g = $("gender").value;
-  const genders = g === "all" ? [1, 0] : [parseInt(g, 10)];
-  const categories = pickedList();
+  const sel = $("gender").value;
+  const genders = sel === "all" ? [1, 0] : [parseInt(sel, 10)];
+  const categories = [];
+  picked.forEach(function (key) { categories.push(key); });
   $("start").disabled = true;
   renderProgress({ status: "running", phase: "正在起任务…", done: 0, total: 0 });
   try {
@@ -236,6 +295,7 @@ function showResult(payload) {
   const agg = payload.aggregate || {};
   const dist = agg.distribution || [];
   const books = payload.books || [];
+  const trend = payload.trend || {};
 
   $("summary").innerHTML = "共 <b>" + (agg.total_books || 0) + "</b> 本去重书目，"
     + "<b>" + dist.length + "</b> 个分类"
@@ -249,27 +309,57 @@ function showResult(payload) {
       + "；多榜重合 " + ((agg.overlap_books || []).length) + " 本。"
     : "";
 
+  const notes = payload.notes || [];
+  $("notes").innerHTML = notes.length
+    ? notes.map(function (n) { return "· " + esc(n); }).join("<br>") : "";
+
+  /* 题材热度（带涨跌） */
+  const trendMap = {};
+  (trend.categories || []).forEach(function (c) { trendMap[c.category] = c.delta_avg; });
+  const hasTrend = trend.comparable;
   if (!dist.length) {
     $("table").innerHTML = '<div class="empty">这次没抓到分类数据</div>';
   } else {
     $("table").innerHTML = "<table><thead><tr>"
-      + "<th>分类</th><th>书数</th><th>在读均值（万）</th><th>在读峰值（万）</th>"
-      + "<th>字数均值（万）</th><th>完结占比</th><th>阅读榜</th><th>新书榜</th>"
+      + "<th>分类</th><th>书数</th><th>在读均值（万）</th>"
+      + (hasTrend ? "<th>比上次</th>" : "")
+      + "<th>在读峰值（万）</th><th>字数均值（万）</th><th>完结占比</th><th>阅读榜</th><th>新书榜</th>"
       + "</tr></thead><tbody>"
       + dist.map(function (d) {
         const r = d.ranks || {};
+        const delta = hasTrend ? trendMap[d.category] : null;
         return "<tr><td><b>" + esc(d.category) + "</b></td><td>" + (d.books || 0) + "</td>"
-          + "<td>" + num(d.avg_reading_wan) + "</td><td>" + num(d.max_reading_wan) + "</td>"
+          + "<td>" + num(d.avg_reading_wan) + "</td>"
+          + (hasTrend ? "<td>" + deltaCell(delta) + "</td>" : "")
+          + "<td>" + num(d.max_reading_wan) + "</td>"
           + "<td>" + num(d.avg_word_wan) + "</td><td>" + pct(d.finished_ratio) + "</td>"
           + "<td>" + (r["阅读榜"] || 0) + "</td><td>" + (r["新书榜"] || 0) + "</td></tr>";
       }).join("")
       + "</tbody></table>";
   }
 
-  const notes = payload.notes || [];
-  $("notes").innerHTML = notes.length
-    ? notes.map(function (n) { return "· " + esc(n); }).join("<br>") : "";
+  /* 值得拆的样本 */
+  const picks = payload.picks || [];
+  $("picks").innerHTML = picks.length
+    ? "<table><thead><tr><th>#</th><th>书名</th><th>分类</th><th>分</th>"
+      + "<th>字数（万）</th><th>在读（万）</th><th>状态</th><th>套路/金手指</th></tr></thead><tbody>"
+      + picks.slice(0, 10).map(function (b, i) {
+        return "<tr><td>" + (i + 1) + "</td>"
+          + "<td>" + esc(b.name_raw || b.id) + "</td>"
+          + "<td>" + esc(catLabel(b)) + "</td>"
+          + '<td class="score">' + num(b.score) + "</td>"
+          + "<td>" + num(b.word_wan) + "</td><td>" + num(b.reading_wan) + "</td>"
+          + "<td>" + esc(b.status || "—") + "</td>"
+          + "<td>" + (b.trope_hits || 0) + " / " + (b.gf_hits || 0) + "</td></tr>";
+      }).join("")
+      + "</tbody></table>"
+      + '<div class="hint">「套路/金手指」= 简介里命中的套路词数 / 金手指词数。金手指 1~2 种最好仿，0 种或 3 种以上都降分。</div>'
+    : '<div class="empty">还没有候选</div>';
 
+  /* 趋势 */
+  renderTrend(trend);
+
+  /* 多榜重合 */
   const overlap = agg.overlap_books || [];
   $("overlap").innerHTML = overlap.length
     ? overlap.map(function (o) {
@@ -278,24 +368,87 @@ function showResult(payload) {
       }).join("")
     : '<div class="empty">这次没有书同时上多个榜</div>';
 
+  /* 书目明细的分类下拉 —— 用带频道的显示名，男女频同名分类才分得开 */
   const cats = [];
   books.forEach(function (b) {
-    (b.categories || []).forEach(function (c) { if (cats.indexOf(c) < 0) cats.push(c); });
+    const label = catLabel(b);
+    if (label !== "—" && cats.indexOf(label) < 0) cats.push(label);
   });
+  cats.sort();
   $("book-cat").innerHTML = '<option value="">全部分类</option>'
     + cats.map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + "</option>"; }).join("");
 
   renderBooks();
 }
 
+function renderTrend(trend) {
+  const box = $("trend");
+  if (!trend || !trend.comparable) {
+    box.innerHTML = '<div class="empty">这是第一份快照。下次再扫一轮，这里就能显示涨跌和新上榜/掉榜了。</div>';
+    return;
+  }
+  const moved = (trend.categories || []).filter(function (c) { return c.delta_avg; });
+  const up = moved.filter(function (c) { return c.delta_avg > 0; })
+    .sort(function (a, b) { return b.delta_avg - a.delta_avg; }).slice(0, 5);
+  const down = moved.filter(function (c) { return c.delta_avg < 0; })
+    .sort(function (a, b) { return a.delta_avg - b.delta_avg; }).slice(0, 5);
+  const newBooks = trend.new_books || [];
+  const gone = trend.gone_books || [];
+
+  let html = '<div class="grid cols-2">';
+  html += '<div><h3>题材涨跌（在读均值，对比 ' + esc(trend.prev_id) + "）</h3>";
+  if (!up.length && !down.length) {
+    html += '<div class="hint">没有可比的分类</div>';
+  } else {
+    html += '<div class="list">'
+      + up.map(function (c) {
+          return '<div class="item"><div class="grow">' + esc(c.category) + "</div>"
+            + '<span class="up">↑ ' + c.delta_avg.toFixed(1) + " 万</span>"
+            + '<span class="meta">现在 ' + c.avg_reading + " 万</span></div>";
+        }).join("")
+      + down.map(function (c) {
+          return '<div class="item"><div class="grow">' + esc(c.category) + "</div>"
+            + '<span class="down">↓ ' + Math.abs(c.delta_avg).toFixed(1) + " 万</span>"
+            + '<span class="meta">现在 ' + c.avg_reading + " 万</span></div>";
+        }).join("")
+      + "</div>";
+  }
+  html += "</div>";
+
+  html += "<div><h3>新上榜 " + newBooks.length + " 本 / 掉榜 " + gone.length + " 本</h3>";
+  if (!newBooks.length && !gone.length) {
+    html += '<div class="hint">两次榜单完全一样（说明榜单没怎么动）</div>';
+  } else {
+    html += '<div class="list">'
+      + newBooks.slice(0, 8).map(function (b) {
+          return '<div class="item"><div class="grow"><div>' + esc(b.name) + "</div>"
+            + '<div class="meta">新上榜 · ' + esc(b.category) + " · " + esc(b.rank)
+            + (b.reading_wan ? " · " + num(b.reading_wan) + " 万在读" : "") + "</div></div></div>";
+        }).join("")
+      + gone.slice(0, 6).map(function (b) {
+          return '<div class="item"><div class="grow"><div>' + esc(b.name) + "</div>"
+            + '<div class="meta">掉榜 · ' + esc(b.category) + "</div></div></div>";
+        }).join("")
+      + "</div>";
+  }
+  html += "</div></div>";
+  box.innerHTML = html;
+}
+
 function renderBooks() {
   if (!current) return;
   const wantCat = $("book-cat").value;
   const wantRank = $("book-rank").value;
+  const sortBy = $("book-sort").value;
   const rows = (current.books || []).filter(function (b) {
-    if (wantCat && (b.categories || []).indexOf(wantCat) < 0) return false;
+    if (wantCat && catLabel(b) !== wantCat) return false;
     if (wantRank && (b.ranks || []).indexOf(wantRank) < 0) return false;
     return true;
+  });
+  rows.sort(function (a, b) {
+    if (sortBy === "reading") return (b.reading_wan || 0) - (a.reading_wan || 0);
+    if (sortBy === "words") return (b.word_wan || 0) - (a.word_wan || 0);
+    return (b.score || 0) - (a.score || 0);
   });
   $("book-count").textContent = "显示 " + Math.min(rows.length, 300) + " / " + rows.length + " 本";
   if (!rows.length) {
@@ -303,12 +456,13 @@ function renderBooks() {
     return;
   }
   $("books").innerHTML = "<table><thead><tr>"
-    + "<th>书名</th><th>分类</th><th>榜</th><th>字数（万）</th><th>在读（万）</th><th>状态</th><th>更新</th>"
+    + "<th>书名</th><th>分类</th><th>榜</th><th>分</th><th>字数（万）</th><th>在读（万）</th><th>状态</th><th>更新</th>"
     + "</tr></thead><tbody>"
     + rows.slice(0, 300).map(function (b) {
       return "<tr><td>" + esc(b.name_raw || b.id) + "</td>"
-        + "<td>" + esc((b.categories || []).join("、")) + "</td>"
+        + "<td>" + esc(catLabel(b)) + "</td>"
         + "<td>" + esc((b.ranks || []).join("、")) + "</td>"
+        + '<td class="score">' + num(b.score) + "</td>"
         + "<td>" + num(b.word_wan) + "</td><td>" + num(b.reading_wan) + "</td>"
         + "<td>" + esc(b.status || "—") + "</td><td>" + esc(b.last_update || "—") + "</td></tr>";
     }).join("")
@@ -355,14 +509,16 @@ document.addEventListener("click", function (ev) {
   const load = t.getAttribute("data-load");
   if (load) { openScan(load); return; }
   if (t.id === "cat-all") {
-    const cats = catCache[$("gender").value] || [];
-    picked = new Set(cats.map(function (c) { return c.name; }));
-    renderCats(cats, $("cats-hint"), $("cats"));
+    picked = new Set();
+    catGroups.forEach(function (g) {
+      g.cats.forEach(function (c) { picked.add(g.gender + ":" + c.id); });
+    });
+    renderCats();
     return;
   }
   if (t.id === "cat-none") {
     picked = new Set();
-    renderCats(catCache[$("gender").value] || [], $("cats-hint"), $("cats"));
+    renderCats();
     return;
   }
   if (t.id === "start") { startScan(); return; }
@@ -371,13 +527,13 @@ document.addEventListener("click", function (ev) {
 document.addEventListener("change", function (ev) {
   const t = ev.target;
   if (!t) return;
-  if (t.id === "gender") { picked = new Set(); loadCategories(t.value === "all" ? 1 : parseInt(t.value, 10)); }
-  if (t.id === "book-cat" || t.id === "book-rank") renderBooks();
+  if (t.id === "gender") { picked = new Set(); loadCategories(t.value); }
+  if (t.id === "book-cat" || t.id === "book-rank" || t.id === "book-sort") renderBooks();
 });
 
-loadCategories(1);
+loadCategories("1");
 loadHistory().then(function () {
-  const first = document.querySelector('#history .item[data-scan]');
+  const first = document.querySelector("#history .item[data-scan]");
   if (first && !current) openScan(first.getAttribute("data-scan"));
 });
 </script>

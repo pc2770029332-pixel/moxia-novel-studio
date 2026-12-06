@@ -67,6 +67,43 @@ def main() -> None:
     # 这两个标签曾经写反过（2026-12-06 实测纠正），留一条断言钉死。
     ok(ms.RANK_TYPES.get("1") == "新书榜" and ms.RANK_TYPES.get("2") == "阅读榜",
        "榜类型 1=新书榜 / 2=阅读榜")
+
+    # ── 2026-12-06 修的三个 bug，各留一条断言 ──────────────────────
+    from src.market_score import category_heat, score_books
+
+    # (1) 题材热度必须落在 0~100。原来 nf 上限写成 2.0，能算出 184 分，
+    #     把总分顶到 100 封顶，740 本书里前 30 名全是 100 分，排序失效。
+    sample = [
+        {"id": f"/page/{i}", "name_raw": f"书名{i}", "gender": 1,
+         "categories": ["悬疑脑洞"], "ranks": ["阅读榜"], "reading_wan": 50.0,
+         "word_wan": 120.0, "status": "连载中", "abstract": "重生+系统", "last_update": "2026-12-06"}
+        for i in range(20)
+    ]
+    heat = category_heat(sample)
+    ok(all(0 <= v <= 100 for v in heat.values()), f"题材热度落在 0~100（实际 {max(heat.values())}）")
+
+    # (2) 同名分类不能跨频道合并：男频/女频都有「科幻末世」，键必须是 (频道, 分类)
+    mixed = sample[:10] + [dict(b, gender=0, id=b["id"] + "-f") for b in sample[:10]]
+    ok(len(category_heat(mixed)) == 2, "同名分类按频道分开算热度")
+
+    # (3) 评分不能全员封顶：20 本同分的话「值得拆的样本」等于没排序
+    scored = score_books([dict(b) for b in sample], "2026-12-06")
+    ok(sum(1 for b in scored if b["score"] >= 100.0) == 0, "评分不会全员顶到 100")
+
+    # (4) 趋势：旧快照没记 gender 时按分类名兜底；但同名分类两个频道都出现就不猜
+    def bk(i, cat, gender, reads):
+        return {"id": f"/page/{i}", "name_raw": f"书{i}", "gender": gender,
+                "categories": [cat], "ranks": [], "reading_wan": reads}
+
+    prev_old = [bk(1, "东方仙侠", None, 20.0), bk(2, "悬疑脑洞", None, 90.0)]
+    cur_new = [bk(1, "东方仙侠", 1, 22.0), bk(2, "悬疑脑洞", 1, 91.0),
+               bk(3, "悬疑脑洞", 0, 10.0)]
+    tr = ms.diff_books(prev_old, cur_new, "prev")
+    cats = {c["category"]: c["delta_avg"] for c in tr["categories"]}
+    ok(cats.get("男频·东方仙侠") == 2.0, "趋势：旧快照没频道时按分类名兜底")
+    ok("女频·悬疑脑洞" not in cats, "趋势：同名分类分不清频道时不瞎比（不给假涨跌）")
+    ok(len(tr["ambiguous"]) == 2, f"趋势：歧义分类被列出（实际 {len(tr['ambiguous'])}）")
+
     print(f"\n结果：{PASS}/{PASS} 项通过")
 
 
