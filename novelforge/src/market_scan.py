@@ -4,8 +4,10 @@
 
 1. **单本排名只提供线索，多榜重复模式才支持趋势判断。**
    所以主产出是「题材分布 / 热度 / 字数 / 完结占比 / 多榜重合」，不是逐本抄榜。
-2. **番茄书名带字体混淆（PUA 私有区字符），解析不出明文。**
-   不影响聚合判断：用 `/page/<id>` 当主键，明文字段（在读、字数、状态、更新时间）照常提取。
+2. **番茄书名带字体混淆（PUA 私有区字符）。**
+   现在能解：`src/fanqie_font.py` 是番茄的字体偏移表，`_clean` 会先解码再落库。
+   解不掉的字符保留 `⟦hex⟧` 占位 —— 表过期时能一眼看出来，不会被悄悄换成错字。
+   主键仍然用 `/page/<id>`，不靠书名。
 3. **起点有 JS challenge**，命令行拿不到 → 留 `--html` 离线入口。
 
 2026-12-06 实测补的两条（改代码前先看）：
@@ -33,6 +35,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 import httpx
+
+from .fanqie_font import decode as decode_font
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36")
@@ -78,7 +82,13 @@ def _pua_safe(text: str) -> str:
 
 
 def _clean(value: Any) -> str:
-    return _pua_safe(str(value or "")).strip()
+    """先解番茄的字体混淆（`fanqie_font`），解不掉的字符标成 ⟦hex⟧ 占位。
+
+    为什么要保留占位：解码表是番茄的字体映射，它一换字体表就过期了。
+    过期的表现是**解出别的字**而不是报错，所以解不掉的部分必须看得见 ——
+    宁可显示 `⟦e521⟧` 让人知道「这里没解开」，也不能悄悄换成错的字。
+    """
+    return _pua_safe(decode_font(str(value or "").strip()))
 
 
 def _to_float(value: Any) -> float | None:
@@ -444,8 +454,9 @@ async def fetch_fanqie(
         await asyncio.gather(*(one(g, cid, name, rt) for g, cid, name, rt in tasks))
 
     names = "、".join(GENDERS.get(g, str(g)) for g in genders)
-    notes.append(f"番茄（{names}）：书名为字体混淆（PUA 占位，⟦…⟧ 是原字符编码），"
-                 f"聚合判断不受影响；每分类抓「阅读榜」+「新书榜」各 10 本。")
+    notes.append(f"番茄（{names}）：书名已按番茄的字体偏移表解码成汉字；"
+                 f"若某条还带 ⟦…⟧，说明番茄换了字体、解码表没跟上，那部分原样保留。"
+                 f"每分类抓「阅读榜」+「新书榜」各 10 本。")
     notes.append("番茄榜单是服务端渲染，一页固定 10 本；翻页接口要过字节签名（实测拿不到），"
                  "所以用「两个榜取并集」凑够 20 本。")
     notes.append("起点：命令行被 JS challenge 拦截（202 拦截页），本次未取到；"

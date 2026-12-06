@@ -47,7 +47,8 @@ def main() -> None:
     ok(len(books) == 2, f"两本书都解析出来（实际 {len(books)}）")
     b1 = next(b for b in books if b["id"] == "/page/111")
     ok(b1["reading_wan"] == 68.6 and b1["status"] == "连载中" and b1["last_update"] == "2026-11-29", "在读/状态/更新时间")
-    ok("诡异物语" in b1["name_raw"] and "⟦e4c2⟧" in b1["name_raw"], "PUA 书名占位（明文保留）")
+    ok("诡异物语" in b1["name_raw"] and "⟦" not in b1["name_raw"], "PUA 书名已解码成汉字")
+    ok(ms.decode_font("\ue000") == "\ue000", "解码表外的字符原样返回（不瞎猜）")
     b2 = next(b for b in books if b["id"] == "/page/222")
     ok(b2["status"] == "已完结" and "⟦" not in b2["name_raw"], "无混淆书名原样")
     # 多榜重合
