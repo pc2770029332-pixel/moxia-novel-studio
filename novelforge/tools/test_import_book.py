@@ -83,6 +83,20 @@ def main() -> None:
     wf.prepare_retry()
     ok(wf.status == "pending" and wf.steps["outline"].status == "pending", "prepare_retry 闭环")
 
+    # 5) 「1.标题」这种编号章节也要能切。
+    #    2026-12-06 加：《我加载了恋爱游戏》358 章全是这格式，老正则一个都不认，
+    #    整本被当成 6000 字滑窗，章节边界全丢。
+    from src.distill.engine import _split_chapters
+
+    numbered = "\n".join(f"{i}.第{i}个标题\n正文内容{i}" for i in range(1, 9))
+    got = _split_chapters(numbered)
+    ok(len(got) == 8, f"编号章节「1.标题」能切（实际 {len(got)} 章）")
+    ok(got[0][0].startswith("1."), "编号章节保留章号标题")
+
+    # 正文里随手写的编号不能被当章节（编号不递增 → 走滑窗）
+    noisy = "\n".join(f"{i}.随便一行" for i in (3, 1, 7)) + "\n" + "正文" * 4000
+    ok(len(_split_chapters(noisy)) != 3, "编号不递增时不误判成章节")
+
     print(f"\n结果：{PASS}/{PASS} 项通过")
 
 

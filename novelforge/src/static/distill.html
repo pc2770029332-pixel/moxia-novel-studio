@@ -86,6 +86,32 @@ function log(msg) {
   el.scrollTop = el.scrollHeight;
 }
 
+/* 读上传的 txt，自动认编码。
+   中文网文 txt 十有八九是 GBK/GB18030，而浏览器的 file.text() 一律按 UTF-8 解，
+   GBK 文件会被读成一整片乱码（而且不报错，直接喂给模型就是垃圾）。
+   做法：先按 UTF-8 读，出现替换字符 U+FFFD 就换 GB18030 重读，谁乱码少用谁。 */
+async function readTextSmart(file) {
+  const buf = await file.arrayBuffer();
+  const countBad = function (s) { return (s.match(/\uFFFD/g) || []).length; };
+  let text = new TextDecoder("utf-8").decode(buf);
+  let bad = countBad(text);
+  if (bad > 0) {
+    try {
+      const alt = new TextDecoder("gb18030").decode(buf);
+      const altBad = countBad(alt);
+      if (altBad < bad) {
+        log("检测到 GBK/GB18030 编码，已按中文编码重新读取（UTF-8 读会乱码）。");
+        text = alt;
+        bad = altBad;
+      }
+    } catch (e) {
+      log("这个浏览器不支持 gb18030 解码，按 UTF-8 处理。");
+    }
+  }
+  if (bad > 0) log("警告：文件里仍有 " + bad + " 处无法解码的字符，蒸馏结果可能受影响。");
+  return text;
+}
+
 function renderProgress(d) {
   const pct = d.total_chunks ? Math.round((d.processed_chunks / d.total_chunks) * 100) : 0;
   const stats = d.stats || {};
@@ -163,7 +189,7 @@ async function startDistill() {
   const file = $("file").files[0];
   if (!text && file) {
     log("读取上传文件…");
-    text = await file.text();
+    text = await readTextSmart(file);
     $("text").value = text;
   }
   if (!text) { toast("请上传文件或粘贴正文", true); return; }

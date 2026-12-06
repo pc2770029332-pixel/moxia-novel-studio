@@ -26,6 +26,30 @@ _CHAPTER_RE = re.compile(
     r"(?m)^(?:\s*#{1,3}\s*)?(?:第\s*[一二三四五六七八九十百千0-9]+\s*[章卷部篇集回]|"
     r"Chapter\s*\d+|CHAPTER\s*\d+|第\d+章)\b"
 )
+
+# 网文 txt 常见的第二种章节格式：「1.标题」「12、标题」（数字 + 点/顿号 + 短标题）。
+# 2026-12-06 加：拿《我加载了恋爱游戏》实测，358 章全是这个格式，
+# 上面那条正则一个都没命中，于是整本走 6000 字滑窗（328 块）——
+# 章节边界全丢，人物/情节被从中间切断，「黄金三章体检」也拿不到真正的第 1~3 章。
+_CHAPTER_RE_NUM = re.compile(r"(?m)^[ \t]*(\d{1,4})[\.、][ \t]*([^\r\n]{1,40})[ \t]*\r?$")
+
+
+def _numbered_chapter_matches(text: str) -> list[re.Match]:
+    """「1.标题」式的编号章节。
+
+    只在**编号基本连续递增**时才认 —— 正文里随手写的「3.」不能被当成章节。
+    判定：至少 5 个候选、第一个编号 ≤5、八成以上是递增的。
+    """
+    cand = list(_CHAPTER_RE_NUM.finditer(text))
+    if len(cand) < 5:
+        return []
+    nums = [int(m.group(1)) for m in cand]
+    if nums[0] > 5:
+        return []
+    rising = sum(1 for a, b in zip(nums, nums[1:]) if b > a)
+    if rising < len(nums) * 0.8:
+        return []
+    return cand
 _WORD_RE = re.compile(r"[一-鿿A-Za-z0-9]+")
 
 
@@ -64,6 +88,8 @@ def _loads_loose(raw: str) -> Any:
 def _split_chapters(text: str) -> list[tuple[str, str]]:
     """返回 [(marker, content), ...]。优先按章切，否则滑窗。"""
     matches = list(_CHAPTER_RE.finditer(text))
+    if len(matches) < 2:
+        matches = _numbered_chapter_matches(text)
     if len(matches) >= 2:
         out: list[tuple[str, str]] = []
         for i, m in enumerate(matches):
