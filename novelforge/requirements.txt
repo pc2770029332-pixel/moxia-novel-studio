@@ -1,0 +1,7 @@
+fastapi==0.139.0
+uvicorn[standard]==0.50.2
+httpx[http2]==0.27.2
+pydantic==2.12.5
+python-dotenv==1.2.2
+# 可选：浏览器 TLS 指纹伪装，用于穿过 Cloudflare 等 bot 防护的端点
+curl_cffi==0.7.4

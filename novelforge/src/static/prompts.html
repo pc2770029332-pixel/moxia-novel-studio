@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>提示词 · NovelForge</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  .group-title { margin: 26px 0 4px; font-size: 15px; letter-spacing: .5px; color: var(--muted);
+                 border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+  .group-title:first-child { margin-top: 8px; }
+  .prompt-card { margin-top: 14px; }
+  .prompt-card.overridden { border-color: var(--warn); }
+  .prompt-card h2 { display: flex; align-items: center; gap: 8px; font-size: 15px; margin: 0 0 2px; }
+  .badge-ov { font-size: 12px; background: var(--warn-soft); color: var(--warn-d); padding: 2px 8px; border-radius: 999px; }
+  textarea.prompt { width: 100%; min-height: 200px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.6; box-sizing: border-box; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-soft); color: var(--fg); }
+  textarea.prompt.sys { min-height: 150px; }
+  .field-label { font-weight: 600; margin: 12px 0 4px; display: flex; justify-content: space-between; align-items: baseline; }
+  .field-label small { font-weight: 400; color: var(--muted); }
+  .vars { color: var(--muted); font-size: 12px; }
+  .vars code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; margin: 0 2px; }
+</style>
+</head>
+<body>
+<nav class="nav">
+  <span class="brand"><span class="logo">📚</span> NovelForge</span>
+  <a class="link" href="/distill.html">📖 知识蒸馏</a>
+  <a class="link" href="/create.html">✍️ 小说创作</a>
+  <a class="link" href="/market.html">📊 扫榜选题</a>
+  <a class="link" href="/config.html">⚙️ 模型配置</a>
+  <a class="link" href="/prompts.html">📝 提示词</a>
+  <span class="spacer"></span>
+  <button class="btn small ghost" id="theme-toggle" title="切换主题">🖥️</button>
+  <span class="path" data-base-path>存储：&lt;数据目录&gt;</span>
+</nav>
+
+<div class="wrap" style="max-width: 920px; margin: 24px auto; padding: 0 18px">
+  <h1 style="margin: 0 0 6px">流程提示词</h1>
+  <p class="hint">
+    两条流水线（<b>小说创作</b>、<b>知识蒸馏</b>）每个环节的 <b>system</b> 与 <b>user</b>
+    提示词都在这里，可直接看、直接改。保存后<b>立即生效</b>，正在跑的项目下一步就用新提示词。
+    带 <code>{&#123;变量&#125;}</code> 的是占位符，运行时由程序填值；没用到的占位符原样保留，
+    不会因为漏写就整章崩掉。
+  </p>
+  <div id="vars-warn" class="vars-warn" hidden></div>
+  <div id="list"></div>
+  <div class="row" style="margin: 18px 0 40px">
+    <button class="btn" id="save-all">💾 保存全部修改</button>
+    <button class="btn ghost" id="reset-all">♻️ 全部恢复默认</button>
+    <span id="msg" class="muted" style="margin-left:8px"></span>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+<script>
+let GROUPS = [];                 // ["creation", "distill"]
+let GROUP_LABELS = {};           // group -> 中文名
+let PROMPTS = {};                // group -> { step -> {system, user, ...} }
+
+// textarea 的 data-step 用 "组__环节" 拼起来：两组里都有同名环节时不会串味
+function keyOf(group, step) { return group + "__" + step; }
+
+function cardHtml(group, step, p) {
+  const k = keyOf(group, step);
+  const vars = (p.vars || []).map(v => `<code>{${v}}</code>`).join(" ");
+  const ov = p.overridden ? `<span class="badge-ov">已修改</span>` : "";
+  return `<div class="card prompt-card ${p.overridden ? "overridden" : ""}" id="card-${k}">
+    <h2>${esc(p.label || step)} ${ov}</h2>
+    <div class="field-label">系统提示词（system）<small>定义这个 AI 角色的身份与职责</small></div>
+    <textarea class="prompt sys" data-group="${group}" data-step="${step}" data-kind="system">${esc(p.system)}</textarea>
+    <div class="field-label">用户提示词（user）<small>具体任务指令，下面的占位符会被自动替换</small></div>
+    <textarea class="prompt" data-group="${group}" data-step="${step}" data-kind="user">${esc(p.user)}</textarea>
+    <div class="vars">可用占位符：${vars || "（无）"}</div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn sm" data-save="${group}" data-save-step="${step}">💾 保存此环节</button>
+      ${p.overridden ? `<button class="btn sm ghost" data-reset="${group}" data-reset-step="${step}">↺ 恢复默认</button>` : ""}
+    </div>
+  </div>`;
+}
+
+function render() {
+  $("list").innerHTML = GROUPS.map(g => {
+    const steps = PROMPTS[g] || {};
+    const cards = Object.keys(steps).map(s => cardHtml(g, s, steps[s])).join("");
+    return `<div class="group-title">${esc(GROUP_LABELS[g] || g)}</div>${cards}`;
+  }).join("");
+
+  document.querySelectorAll("[data-save]").forEach(b =>
+    b.onclick = () => saveOne(b.dataset.save, b.dataset.saveStep));
+  document.querySelectorAll("[data-reset]").forEach(b =>
+    b.onclick = () => resetOne(b.dataset.reset, b.dataset.resetStep));
+}
+
+function readStep(group, step) {
+  const q = kind => `textarea[data-group="${group}"][data-step="${step}"][data-kind="${kind}"]`;
+  return { group, step, system: document.querySelector(q("system")).value,
+                        user: document.querySelector(q("user")).value };
+}
+
+function labelOf(group, step) {
+  return (PROMPTS[group] && PROMPTS[group][step] && PROMPTS[group][step].label) || step;
+}
+
+async function saveOne(group, step) {
+  try {
+    const r = await API.put("/api/prompts", readStep(group, step));
+    await reload();
+    showWarnings(r && r.warnings);
+    toast(`${GROUP_LABELS[group] || group} · ${labelOf(group, step)} 已保存`);
+  } catch (e) { toast("保存失败：" + e.message, true); }
+}
+
+// 占位符体检结果：拼错的变量名 / 被删掉的必需变量都由服务端返回，
+// 这类问题不会报错、只让提示词静默失效，所以必须显式摊给用户看。
+function showWarnings(list) {
+  const box = $("vars-warn");
+  if (!box) return;
+  if (!list || !list.length) { box.innerHTML = ""; box.hidden = true; return; }
+  box.hidden = false;
+  box.innerHTML = list.map((w) => `<div>⚠️ ${esc(w)}</div>`).join("");
+  toast(list[0], true);
+}
+
+async function resetOne(group, step) {
+  try {
+    await API.post("/api/prompts/reset", { group, step });
+    await reload();
+    toast(`${GROUP_LABELS[group] || group} · ${labelOf(group, step)} 已恢复默认`);
+  } catch (e) { toast("恢复失败：" + e.message, true); }
+}
+
+async function reload() {
+  const r = await API.get("/api/prompts");
+  GROUPS = r.groups || Object.keys(r.prompts || {});
+  GROUP_LABELS = r.group_labels || {};
+  PROMPTS = r.prompts || {};
+  render();
+}
+
+function allSteps() {
+  const out = [];
+  for (const g of GROUPS) for (const s of Object.keys(PROMPTS[g] || {})) out.push([g, s]);
+  return out;
+}
+
+$("save-all").onclick = async () => {
+  let ok = 0;
+  for (const [g, s] of allSteps()) {
+    try { const r = await API.put("/api/prompts", readStep(g, s)); ok++; if (r && r.warnings) lastWarn = lastWarn.concat(r.warnings); }
+    catch (e) { toast("保存失败：" + e.message, true); return; }
+  }
+  await reload();
+  $("msg").textContent = `已保存 ${ok} 个环节 · ${new Date().toLocaleTimeString()}`;
+  showWarnings(lastWarn);
+  toast(lastWarn.length ? `已保存 ${ok} 个环节，但有占位符提醒` : "全部已保存", lastWarn.length > 0);
+};
+
+$("reset-all").onclick = async () => {
+  if (!confirm("确定把所有提示词恢复为出厂默认？创作和蒸馏里你改过的全部丢弃。")) return;
+  try { await API.post("/api/prompts/reset", {}); await reload(); toast("已全部恢复默认"); }
+  catch (e) { toast("恢复失败：" + e.message, true); }
+};
+
+setActiveNav();
+reload();
+</script>
+</body>
+</html>

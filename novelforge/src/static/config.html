@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>模型配置 · NovelForge</title>
+<link rel="stylesheet" href="/style.css">
+<script>(function(){try{var m=localStorage.getItem("novelforge-theme")||"auto";if(m==="dark"||m==="light")document.documentElement.setAttribute("data-theme",m);}catch(e){}})();</script>
+</head>
+<body>
+<nav class="nav">
+  <span class="brand"><span class="logo">📚</span> NovelForge</span>
+  <a class="link" href="/distill.html">📖 知识蒸馏</a>
+  <a class="link" href="/create.html">✍️ 小说创作</a>
+  <a class="link" href="/market.html">📊 扫榜选题</a>
+  <a class="link" href="/config.html">⚙️ 模型配置</a>
+  <span class="spacer"></span>
+  <button class="btn small ghost" id="theme-toggle" title="切换主题">🖥️</button>
+  <span class="path" data-base-path>配置只保存在本机 &lt;数据目录&gt;/.config</span>
+</nav>
+
+<div class="container">
+  <div class="page-head">
+    <h1>⚙️ 模型配置</h1>
+    <p>每个<b>创作流程/角色</b>可填独立的 API Key / 端点 / 模型；留空即「继承默认」。蒸馏角色用 <code>📚 知识蒸馏</code> 专用配置（建议长上下文模型）。每个流程的 AI 工具互不影响。</p>
+  </div>
+
+  <div class="card" id="provider-card">
+    <h2>🧾 用过的供应商</h2>
+    <p class="hint">每次保存都会把「默认」这套端点 + Key + 模型存一份。换回旧网关时选一个点「填入」，不用重打地址和密钥。只存本机 <code>.config/providers.json</code>（权限 600）。</p>
+    <div class="row">
+      <select id="provider-pick" style="min-width:340px"><option value="">— 还没有存档，先保存一次配置 —</option></select>
+      <button class="btn" id="provider-apply">📥 填入默认</button>
+      <button class="btn sm ghost" id="provider-del">🗑 删掉这条</button>
+      <span id="provider-msg" class="hint"></span>
+    </div>
+  </div>
+
+  <div class="card" id="default-card">
+    <h2>默认配置（其余角色继承）</h2>
+    <div class="grid cols-2" id="default-grid"></div>
+    <div class="row" style="margin-top:12px">
+      <button class="btn primary" id="save-default">💾 保存默认配置</button>
+      <button class="btn" id="test-default">🔌 测一下这条</button>
+      <span id="default-msg" class="hint"></span>
+    </div>
+    <p class="hint" id="default-warn" style="margin:8px 0 0"></p>
+  </div>
+
+  <div id="roles"></div>
+
+  <div class="row" style="margin-top:16px">
+    <button class="btn primary" id="save">💾 保存配置</button>
+    <button class="btn" id="test-all">🔌 测试默认连接</button>
+    <span id="save-msg" class="hint"></span>
+  </div>
+  <div id="conn-history" class="card" style="margin-top:16px">
+    <h2>连接诊断</h2>
+    <div id="conn-list" class="list"><div class="empty">暂无记录</div></div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+<script>
+const ROLE_ORDER = ["background", "outline", "chapter_outline", "writer", "polisher", "continuity", "archiver", "distiller"];
+let SETTINGS = {};
+const LABELS = {
+  default: "默认", background: "🌍 背景设计", outline: "🗺️ 卷规划", chapter_outline: "📑 章节细纲",
+  writer: "✒️ 主笔创作", polisher: "✨ 润色修改", continuity: "🔗 连续性记忆", archiver: "📦 自动归档", distiller: "📚 知识蒸馏",
+};
+
+// 该角色的该字段是否为「继承默认」（只在非默认角色判断）
+function isInherited(role, key) {
+  if (role === "default") return false;
+  const v = (SETTINGS[role] || {})[key];
+  return v === undefined || v === "" || v === null;
+}
+function inheritedVal(role, key) {
+  const d = (SETTINGS.default || {})[key];
+  return (d === undefined || d === null) ? "" : d;
+}
+// 该角色实际生效的值
+function effectiveVal(role, key) {
+  return isInherited(role, key) ? inheritedVal(role, key) : ((SETTINGS[role] || {})[key] ?? "");
+}
+
+function badgeHtml(role, inherited) {
+  if (role === "default") return "";
+  return inherited
+    ? `<span class="pill-inh" data-badge="1">继承默认</span>`
+    : `<span class="pill-own" data-badge="1">已独立配置</span>`;
+}
+
+function fieldHtml(role, name, label, type = "text") {
+  const inherited = isInherited(role, name);
+  const eff = effectiveVal(role, name);
+  // 关键：继承时也把默认值「填进」输入框，用户一眼能看到当前用的是什么
+  const shown = String(eff);
+  const origAttr = (role !== "default")
+    ? ` data-orig="${esc(String(inheritedVal(role, name)))}" data-inh="${inherited ? "1" : "0"}"` : "";
+  const badge = badgeHtml(role, inherited);
+  // 模型这一栏额外挂「取模型」：直接问端点要 /models，省得手打模型名打错一个字母
+  const tools = (name === "model") ? `<div class="field-tools">
+      <button type="button" class="btn sm" data-models="${role}" title="向当前端点请求 GET /models，列出可用模型">⬇️ 取模型</button>
+      <select data-model-pick="${role}" class="model-pick" hidden></select></div>` : "";
+  if (type === "select") {
+    return `<div><label>${label} ${badge}</label><select data-role="${role}" data-field="${name}" class="${inherited && role !== "default" ? "inh" : ""}"${origAttr}>
+      <option value="httpx" ${String(eff) === "httpx" ? "selected" : ""}>httpx（默认）</option>
+      <option value="curl_cffi" ${String(eff) === "curl_cffi" ? "selected" : ""}>curl_cffi（浏览器指纹）</option></select></div>`;
+  }
+  return `<div><label>${label} ${badge}</label><input data-role="${role}" data-field="${name}" type="${type}" value="${esc(shown)}" class="${inherited && role !== "default" ? "inh" : ""}"${origAttr}>${tools}</div>`;
+}
+
+// 备用端点说明：不同厂商的 Key 不通用，换 URL 就得换 Key
+const FB_HINT = `<p class="hint" style="grid-column:1/-1;margin:2px 0 0">
+  备用端点换了服务商（URL 不同）时，<b>Key 必须单独填</b> —— 不同厂商的密钥不通用。
+  只有同一家服务商换备用域名 / 中转镜像时，留空复用主端点的 Key 才有意义。</p>`;
+
+function fbField(role, name, label, key) {
+  const own = (SETTINGS[role] || {}).fallback || {};
+  const inherited = role !== "default" && !own[key];
+  const eff = inherited ? ((SETTINGS.default || {}).fallback || {})[key] || "" : (own[key] || "");
+  const badge = badgeHtml(role, inherited);
+  return `<div><label>${label} ${badge}</label><input data-role="${role}" data-field="${name}" data-fb="${key}" value="${esc(eff)}" class="${inherited && role !== "default" ? "inh" : ""}" data-orig="${esc(eff)}" data-inh="${inherited ? "1" : "0"}"></div>`;
+}
+
+// 卡片顶部「生效配置」摘要，一眼看到这个流程实际用什么
+function effBar(role) {
+  const m = effectiveVal(role, "model") || "（未设置）";
+  const b = effectiveVal(role, "base_url") || "（未设置）";
+  const k = effectiveVal(role, "api_key");
+  const keyTxt = k ? (k.includes("****") ? k : k.slice(0, 6) + "****" + k.slice(-4)) : "（未设置）";
+  const t = effectiveVal(role, "temperature");
+  const own = role !== "default" ? (Object.keys(SETTINGS[role] || {}).length > 0) : true;
+  return `<div class="eff-bar">
+    <span>生效配置</span>
+    <span class="pill">${esc(m)}</span>
+    <span class="pill">${esc(b)}</span>
+    <span class="pill">${esc(keyTxt)}</span>
+    <span class="pill">temp ${esc(String(t === "" ? "-" : t))}</span>
+    <span class="pill">${esc(String(effectiveVal(role, "transport") || "httpx"))}</span>
+    <span class="grow" style="flex:1"></span>
+    <span class="muted">${own ? "本流程当前配置" : "全部继承默认"}</span>
+  </div>`;
+}
+
+function roleCard(role) {
+  const inheritedAll = role !== "default" && Object.keys(SETTINGS[role] || {}).length === 0;
+  return `<div class="card" style="margin-top:16px" id="card-${role}">
+    <h2>${LABELS[role] || role}
+      ${role !== "default" ? `<label class="checkbox" style="float:right;margin:0"><input type="checkbox" data-inherit="${role}" ${inheritedAll ? "checked" : ""}> 完全继承默认</label>` : ""}</h2>
+    ${effBar(role)}
+    <div class="grid cols-2">
+      ${fieldHtml(role, "api_key", "API Key（sk-…）", "text")}
+      ${fieldHtml(role, "base_url", "Base URL", "text")}
+      ${fieldHtml(role, "model", "模型", "text")}
+      ${fieldHtml(role, "temperature", "温度", "number")}
+      ${fieldHtml(role, "max_tokens", "最大Token", "number")}
+      ${fieldHtml(role, "transport", "传输层", "select")}
+      ${fbField(role, "fb_base_url", "备用端点 Base URL（可选）", "base_url")}
+      ${fbField(role, "fb_api_key", "备用端点 API Key（可选）", "api_key")}
+      ${fbField(role, "fb_model", "备用端点模型（可选）", "model")}
+    </div>
+    ${FB_HINT}
+    <div class="row" style="margin-top:10px">
+      <button class="btn sm" data-test="${role}">🔌 测试此角色连接</button>
+      <button class="btn sm" data-detect="${role}" title="拉模型列表 + 发一句话真跑，一次性核对这行的实际配置">🧪 检测此角色</button>
+      ${role !== "default" ? `<button class="btn sm" data-reset="${role}">↺ 本角色恢复继承默认</button>` : ""}
+    </div>
+    <div class="kv detect-line" data-status="${role}"></div>
+  </div>`;
+}
+
+function readForm() {
+  const out = {};
+  const inherit = [];
+  document.querySelectorAll("[data-role]").forEach((el) => {
+    if (!el.dataset.field) return;                 // 跳过 data-inherit 复选框
+    const role = el.dataset.role, key = el.dataset.field;
+    const raw = String(el.value ?? "").trim();
+    // 与「继承值」相同 → 直接省略该字段，不写入覆盖（避免继承被写死、也避免误删已保存的 key）
+    if (role !== "default") {
+      const orig = String(el.dataset.orig ?? "");
+      if (el.dataset.inh === "1" && raw === orig) return;
+    }
+    out[role] = out[role] || {};
+    let v = raw;
+    if (key === "temperature" || key === "max_tokens" || key === "retries") v = v === "" ? "" : Number(v);
+    out[role][key] = v;
+  });
+  // 组装 fallback
+  for (const role of Object.keys(out)) {
+    const s = out[role], fb = {};
+    if (s.fb_api_key) fb.api_key = s.fb_api_key;
+    if (s.fb_base_url) fb.base_url = s.fb_base_url;
+    if (s.fb_model) fb.model = s.fb_model;
+    delete s.fb_api_key; delete s.fb_base_url; delete s.fb_model;
+    if ("fb_api_key" in s || "fb_base_url" in s || "fb_model" in s) {
+      s.fallback = fb;   // 显式清空也要写回空对象
+    }
+  }
+  document.querySelectorAll("[data-inherit]").forEach((cb) => {
+    if (cb.checked) { inherit.push(cb.dataset.inherit); out[cb.dataset.inherit] = {}; }
+  });
+  return { settings: out, inherit_roles: inherit };
+}
+
+function hostOf(u) {
+  try { return new URL(String(u)).host || ""; } catch (e) { return ""; }
+}
+
+// 备用端点换了服务商却没填自己的 Key：会一直拿主端点的 Key 去打另一家，必然 401，
+// 等到主端点真挂了才发现备用也是坏的。这里提前说一声（不阻断保存）。
+function fbWarnings(settings) {
+  const out = [];
+  for (const [role, s] of Object.entries(settings)) {
+    const fb = s && s.fallback;
+    if (!fb || !fb.base_url) continue;
+    const mainHost = hostOf(effectiveVal(role, "base_url"));
+    const fbHost = hostOf(fb.base_url);
+    if (fbHost && mainHost && fbHost !== mainHost && !fb.api_key) {
+      out.push(`${LABELS[role] || role}：备用端点是 ${fbHost}，但没填它自己的 Key`);
+    }
+  }
+  return out;
+}
+
+// ================= 供应商存档 =================
+// 换一家中转站就要重填 base_url / Key / 模型，填错一个字符就是 401 或 404，
+// 然后只能对着配置页猜。这里把用通过的配置存下来，一键填回去。
+let PROVIDERS = [];
+
+async function loadProviders() {
+  const sel = $("provider-pick");
+  if (!sel) return;
+  try {
+    const r = await API.get("/api/providers");
+    PROVIDERS = r.providers || [];
+  } catch (e) { PROVIDERS = []; }
+  if (!PROVIDERS.length) {
+    sel.innerHTML = `<option value="">— 还没有存档，先保存一次配置 —</option>`;
+    return;
+  }
+  const cur = hostOf(effectiveVal("default", "base_url"));
+  sel.innerHTML = PROVIDERS.map((p) => {
+    const when = p.updated_at ? new Date(p.updated_at * 1000).toLocaleString() : "";
+    const mark = hostOf(p.base_url) === cur ? "（当前）" : "";
+    return `<option value="${esc(p.id)}">${esc(p.label)}${mark} · ${esc(p.model || "未记模型")} · Key ${esc(p.key_tail || "")} · ${esc(when)}</option>`;
+  }).join("");
+}
+
+async function applyProvider() {
+  const id = $("provider-pick").value;
+  if (!id) { toast("先选一家供应商", true); return; }
+  try {
+    const r = await API.get(`/api/providers/${id}`);
+    const p = r.provider || {};
+    // 只动「默认」这一行：其余角色本来就该继承它，硬写反而把继承关系写死
+    SETTINGS.default = Object.assign({}, SETTINGS.default, {
+      api_key: p.api_key || "", base_url: p.base_url || "", model: p.model || "",
+      transport: p.transport || "httpx",
+    });
+    if (p.temperature !== undefined && p.temperature !== null) SETTINGS.default.temperature = p.temperature;
+    if (p.max_tokens !== undefined && p.max_tokens !== null) SETTINGS.default.max_tokens = p.max_tokens;
+    renderDefault();
+    $("provider-msg").textContent = `已填入「${p.label}」，点「💾 保存配置」才会生效`;
+    toast(`已填入 ${p.label}，记得保存`);
+  } catch (e) { toast("填入失败：" + e.message, true); }
+}
+
+async function removeProvider() {
+  const id = $("provider-pick").value;
+  if (!id) { toast("先选一家供应商", true); return; }
+  try { await API.del(`/api/providers/${id}`); await loadProviders(); toast("已删除这条存档"); }
+  catch (e) { toast("删除失败：" + e.message, true); }
+}
+
+// 只保存「默认」这一行。存在的意义：换端点时人只想确认「新地址真的替换掉旧地址了」，
+// 而整页保存会把其它 8 行没填完的草稿一起提交，反而更容易出错。
+async function saveDefaultOnly() {
+  const cfg = {};
+  document.querySelectorAll('[data-role="default"]').forEach((el) => {
+    if (!el.dataset.field) return;
+    const key = el.dataset.field, raw = String(el.value ?? "").trim();
+    let v = raw;
+    if (key === "temperature" || key === "max_tokens" || key === "retries") v = raw === "" ? "" : Number(raw);
+    cfg[key] = v;
+  });
+  const fb = {};
+  if (cfg.fb_api_key) fb.api_key = cfg.fb_api_key;
+  if (cfg.fb_base_url) fb.base_url = cfg.fb_base_url;
+  if (cfg.fb_model) fb.model = cfg.fb_model;
+  delete cfg.fb_api_key; delete cfg.fb_base_url; delete cfg.fb_model;
+  if (Object.keys(fb).length) cfg.fallback = fb;
+  const before = hostOf(effectiveVal("default", "base_url"));
+  const after = hostOf(cfg.base_url);
+  $("default-msg").textContent = "保存中…";
+  try {
+    await API.post("/api/settings", { settings: { default: cfg }, inherit_roles: [] });
+    await load();          // 回读服务端真值：只有回读到的地址才算「真的替换掉了」
+    await loadProviders();
+    const now = hostOf(effectiveVal("default", "base_url"));
+    const ok = now === after;
+    $("default-msg").textContent = ok
+      ? `✅ 已保存 · 端点现在是 ${now || "（空）"}`
+      : `⚠️ 保存后回读到 ${now || "（空）"}，与输入不一致`;
+    $("default-warn").textContent = (before && after && before !== after)
+      ? `端点已从 ${before} 换成 ${after}。其余角色若单独填过 base_url，仍会走它们自己的地址——去下面各卡片确认一遍。`
+      : "";
+    toast(ok ? "默认配置已保存" : "保存后回读不一致，请检查", !ok);
+  } catch (e) {
+    $("default-msg").textContent = "❌ " + e.message;
+    toast("保存失败：" + e.message, true);
+  }
+}
+
+async function saveConfig() {
+  const payload = readForm();
+  const warns = fbWarnings(payload.settings);
+  try {
+    await API.post("/api/settings", payload);
+    $("save-msg").textContent = "✅ 已保存 " + new Date().toLocaleTimeString();
+    toast(warns.length ? "已保存，但注意：" + warns.join("；") : "配置已保存", warns.length > 0);
+    await loadProviders();
+    load();   // 重新加载以刷新「继承/独立」标记
+  } catch (e) { $("save-msg").textContent = "❌ " + e.message; toast("保存失败：" + e.message, true); }
+}
+
+async function testRole(role) {
+  const payload = readForm();
+  const cfg = (payload.settings[role] && Object.keys(payload.settings[role]).length) ? payload.settings[role] : payload.settings.default;
+  const name = LABELS[role] || role;
+  let msg = "";
+  try {
+    const r = await API.post("/api/test-connection", { config: cfg, role });
+    msg = `${name} 连接成功（${r.latency_ms}ms）`;
+  } catch (e) {
+    msg = `${name} 连接失败：${e.message}`;
+    loadConn();
+    toast(msg, true);
+    return;
+  }
+  // 配了备用就一起测：备用坏了平时没人知道，等主端点真挂了才发现两边都不可用
+  const fb = cfg && cfg.fallback;
+  if (fb && fb.base_url) {
+    const fbCfg = Object.assign({}, cfg, fb);
+    if (!fbCfg.api_key) fbCfg.api_key = cfg.api_key;   // 没单独填就按回落规则测
+    delete fbCfg.fallback;
+    try {
+      const r2 = await API.post("/api/test-connection", { config: fbCfg, role: role + "（备用）" });
+      msg += ` ｜ 备用成功（${r2.latency_ms}ms）`;
+    } catch (e) {
+      msg += ` ｜ 备用失败：${e.message}`;
+      loadConn();
+      toast(msg, true);
+      return;
+    }
+  }
+  toast(msg);
+  loadConn();
+}
+
+// ================= 模型列表（自动拉取） =================
+// 缓存按「角色 + 端点域名」分键：同一行换了网关，旧列表就不该再冒出来冒充新结果。
+const MODEL_CACHE_KEY = "novelforge-model-cache";
+
+function modelCacheAll() {
+  try { return JSON.parse(localStorage.getItem(MODEL_CACHE_KEY) || "{}"); } catch (e) { return {}; }
+}
+function cacheKeyFor(role) { return role + "|" + hostOf(effectiveVal(role, "base_url")); }
+function saveModelCache(key, data) {
+  const all = modelCacheAll();
+  all[key] = { models: data.models || [], host: data.host || "", url: data.url || "", at: Date.now() };
+  try { localStorage.setItem(MODEL_CACHE_KEY, JSON.stringify(all)); } catch (e) {}
+}
+
+// 取模型 / 检测 都要用「这一行生效的」base_url + key + 传输层；
+// Key 是掩码的也没关系，服务端会拿保存过的真 Key 还原。
+function roleCfg(role) {
+  return {
+    base_url: effectiveVal(role, "base_url"),
+    api_key: effectiveVal(role, "api_key"),
+    transport: effectiveVal(role, "transport") || "httpx",
+    temperature: effectiveVal(role, "temperature"),
+    max_tokens: effectiveVal(role, "max_tokens"),
+  };
+}
+
+function applyModelList(role, list) {
+  const sel = document.querySelector(`[data-model-pick="${role}"]`);
+  if (!sel) return;
+  if (!list || !list.length) { sel.hidden = true; sel.innerHTML = ""; return; }
+  const cur = String(effectiveVal(role, "model") || "");
+  sel.innerHTML = `<option value="">— 共 ${list.length} 个，点一个填入 —</option>` +
+    list.map((m) => `<option value="${esc(m)}"${m === cur ? " selected" : ""}>${esc(m)}${m === cur ? "（当前）" : ""}</option>`).join("");
+  sel.hidden = false;
+}
+
+// 错误信息里的 URL 要能点：IP 白名单确认页、控制台 Key 页这类提示，手抄一遍就白费了
+function linkify(text) {
+  return esc(text || "")
+    .replace(/\n/g, "<br>")
+    .replace(/(https?:\/\/[^\s<）)]+)/g, '<a href="$1" target="_blank" rel="noreferrer">$1</a>');
+}
+
+async function fetchModels(role, btn) {
+  const label = LABELS[role] || role;
+  const old = btn ? btn.textContent : "";
+  const cfg = roleCfg(role);
+  const host = hostOf(cfg.base_url) || "（未填 base_url）";
+  const key = String(cfg.api_key || "");
+  const keyNote = !key ? "Key 空" : (key.includes("****") ? "Key 为已保存的掩码" : "Key 已填");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ 拉取中…"; }
+  try {
+    const r = await API.post("/api/models", { config: cfg, role });
+    saveModelCache(cacheKeyFor(role), r);
+    applyModelList(role, r.models);
+    const warn = (r.current_model && !r.current_in_list) ? `｜⚠️ 当前「${r.current_model}」不在列表里` : "";
+    toast(`${label}：拉到 ${r.count} 个模型（${r.latency_ms}ms）${warn}`, !!warn);
+    return r;
+  } catch (e) {
+    // 失败时把「发出去的是什么」一并说清楚，否则只能猜是 Key、地址还是模型名的问题。
+    // 具体原因只用 e.message：后端已经把端点返回的业务错误原样带出（例如「IP 不在白名单」）。
+    // 这里不追加「请确认 base_url 与 Key 属于同一家」这种猜测性结论，那会把明确的业务拒绝
+    // 误导成「地址填错」，反而把人带偏。
+    toast(`${label} 拉取模型失败：${e.message}｜端点 ${host}｜${keyNote}`, true);
+    const box = document.querySelector(`[data-status="${role}"]`);
+    if (box) box.innerHTML = `<span class="conn offline">✗ 取模型失败 · 端点 ${esc(host)} · ${esc(keyNote)}<br>${linkify(e.message)}</span>`;
+    return null;
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = old || "⬇️ 取模型"; }
+  }
+}
+
+// 检测 = 模型列表 + 真实对话，两步都写在这一行下面，跑完不用翻会话记录
+async function detectRole(role) {
+  const label = LABELS[role] || role;
+  const box = document.querySelector(`[data-status="${role}"]`);
+  const put = (html) => { if (box) box.innerHTML = html; };
+  put(`<span class="conn">⏳ 检测中：先取模型列表，再发一句话试写…</span>`);
+  const cfg = roleCfg(role);
+  const parts = [];
+  let ok = true;
+
+  try {
+    const r = await API.post("/api/models", { config: cfg, role });
+    saveModelCache(cacheKeyFor(role), r);
+    applyModelList(role, r.models);
+    const hit = r.current_in_list;
+    if (!hit) ok = false;
+    parts.push(`<span class="conn ${hit ? "online" : "warn"}">模型列表 ${r.count} 个 · ${hit ? "当前模型在列表中 ✓" : `⚠️ 列表里没有「${esc(r.current_model || "（未填）")}」`}</span>`);
+  } catch (e) {
+    ok = false;
+    parts.push(`<span class="conn offline">模型列表 ✗ ${esc(e.message)}</span>`);
+  }
+
+  try {
+    const r = await API.post("/api/test-connection", { config: cfg, role });
+    parts.push(`<span class="conn online">对话 ✓ ${r.latency_ms}ms「${esc(String(r.reply || "").slice(0, 24))}」</span>`);
+  } catch (e) {
+    ok = false;
+    parts.push(`<span class="conn offline">对话 ✗ ${esc(e.message)}</span>`);
+  }
+
+  parts.push(`<span class="conn">端点 ${esc(hostOf(cfg.base_url) || "（未填）")}</span>`);
+  parts.push(`<span class="conn">模型 ${esc(String(cfg.model || "（未填）"))}</span>`);
+  put(parts.join(""));
+  toast(`${label} 检测${ok ? "通过" : "发现问题"}`, !ok);
+  loadConn();
+}
+
+function wireModelTools() {
+  document.querySelectorAll("[data-models]").forEach((b) => {
+    b.onclick = () => fetchModels(b.dataset.models, b);
+  });
+  document.querySelectorAll("[data-model-pick]").forEach((sel) => {
+    sel.onchange = () => {
+      const role = sel.dataset.modelPick, v = sel.value;
+      if (!v) return;
+      const inp = document.querySelector(`[data-role="${role}"][data-field="model"]`);
+      if (!inp) return;
+      inp.value = v;
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+      toast(`已填入 ${v}（记得点「保存配置」）`);
+    };
+  });
+  // 上次拉过的列表直接挂回来，省得每次开页面重新点一遍
+  const all = modelCacheAll();
+  document.querySelectorAll("[data-models]").forEach((b) => {
+    const role = b.dataset.models;
+    const c = all[cacheKeyFor(role)];
+    if (c && c.models && c.models.length) applyModelList(role, c.models);
+  });
+}
+
+async function loadConn() {
+  try {
+    const r = await API.get("/api/connection-history");
+    const el = $("conn-list");
+    if (!r.history.length) { el.innerHTML = '<div class="empty">暂无记录</div>'; return; }
+    el.innerHTML = r.history.slice(0, 12).map((h) => `
+      <div class="item"><span class="pill">${esc(h.role)}</span><span class="pill">${esc(h.model)}</span>
+        <span class="pill">${h.ok ? "✅" : "❌"} ${h.latency_ms}ms</span>
+        <span class="grow"></span><span class="meta">${esc(h.error || h.host || "")}</span></div>`).join("");
+  } catch (e) {}
+}
+
+// 刷新单个字段的「继承/独立」视觉状态
+function refreshField(el) {
+  const cur = String(el.value ?? "").trim();
+  const orig = String(el.dataset.orig ?? "");
+  const isDefaultRole = el.dataset.role === "default";
+  const inherited = !isDefaultRole && cur === orig;
+  el.dataset.inh = inherited ? "1" : "0";
+  el.classList.toggle("inh", inherited);
+  const wrap = el.parentElement;
+  const badge = wrap && wrap.querySelector("[data-badge]");
+  if (badge && !isDefaultRole) {
+    badge.className = inherited ? "pill-inh" : "pill-own";
+    badge.textContent = inherited ? "继承默认" : "已独立配置";
+  }
+  if (!isDefaultRole && !inherited) {
+    const cb = document.querySelector(`[data-inherit="${el.dataset.role}"]`);
+    if (cb) cb.checked = false;
+  }
+}
+
+function bindDirty() {
+  document.querySelectorAll("[data-field]").forEach((el) => {
+    const h = () => refreshField(el);
+    el.addEventListener("input", h);
+    el.addEventListener("change", h);
+  });
+}
+
+function resetRole(role) {
+  document.querySelectorAll(`[data-role="${role}"]`).forEach((el) => {
+    if (!el.dataset.field) return;
+    el.value = String(el.dataset.orig ?? "");
+    el.disabled = false;
+    refreshField(el);
+  });
+  const cb = document.querySelector(`[data-inherit="${role}"]`);
+  if (cb) cb.checked = true;
+  toast(`${LABELS[role] || role} 已恢复继承默认（点保存生效）`);
+}
+
+// 「默认」这一格的渲染单独抽出来：供应商「填入」之后只需要重画这一格，
+// 不必整页重载（整页重载会把还没保存的其它行改动冲掉）。
+function renderDefault() {
+  $("default-grid").innerHTML =
+    fieldHtml("default", "api_key", "API Key", "text") +
+    fieldHtml("default", "base_url", "Base URL", "text") +
+    fieldHtml("default", "model", "模型", "text") +
+    fieldHtml("default", "temperature", "温度", "number") +
+    fieldHtml("default", "max_tokens", "最大Token", "number") +
+    fieldHtml("default", "transport", "传输层", "select") +
+    fbField("default", "fb_base_url", "备用端点 Base URL（可选）", "base_url") +
+    fbField("default", "fb_api_key", "备用端点 API Key（可选）", "api_key") +
+    fbField("default", "fb_model", "备用端点模型（可选）", "model") + FB_HINT;
+  bindDirty();
+  wireModelTools();
+}
+
+async function load() {
+  const r = await API.get("/api/settings");
+  SETTINGS = r.settings;
+  renderDefault();
+  $("roles").innerHTML = ROLE_ORDER.map(roleCard).join("");
+  document.querySelectorAll("[data-test]").forEach((b) => b.onclick = () => testRole(b.dataset.test));
+  document.querySelectorAll("[data-detect]").forEach((b) => b.onclick = () => detectRole(b.dataset.detect));
+  document.querySelectorAll("[data-reset]").forEach((b) => b.onclick = () => resetRole(b.dataset.reset));
+  bindDirty();
+  wireModelTools();
+  // 勾选「完全继承默认」时灰显（但不禁用，方便查看生效值）
+  document.querySelectorAll("[data-inherit]").forEach((cb) => {
+    const role = cb.dataset.inherit;
+    const apply = () => {
+      document.querySelectorAll(`[data-role="${role}"]`).forEach((inp) => {
+        if (!inp.dataset.field) return;
+        inp.disabled = cb.checked;
+        inp.style.opacity = cb.checked ? "0.6" : "";
+      });
+    };
+    cb.onchange = apply; apply();
+  });
+}
+
+$("save").onclick = saveConfig;
+$("save-default").onclick = saveDefaultOnly;
+$("test-default").onclick = () => testRole("default");
+$("test-all").onclick = () => testRole("default");
+$("provider-apply").onclick = applyProvider;
+$("provider-del").onclick = removeProvider;
+load();
+loadConn();
+loadProviders();
+</script>
+</body>
+</html>

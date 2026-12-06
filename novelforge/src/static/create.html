@@ -1,0 +1,1096 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小说创作 · NovelForge</title>
+<link rel="stylesheet" href="/style.css">
+<script>(function(){try{var m=localStorage.getItem("novelforge-theme")||"auto";if(m==="dark"||m==="light")document.documentElement.setAttribute("data-theme",m);}catch(e){}})();</script>
+</head>
+<body>
+<nav class="nav">
+  <span class="brand"><span class="logo">📚</span> NovelForge</span>
+  <a class="link" href="/distill.html">📖 知识蒸馏</a>
+  <a class="link" href="/create.html">✍️ 小说创作</a>
+  <a class="link" href="/market.html">📊 扫榜选题</a>
+  <a class="link" href="/config.html">⚙️ 模型配置</a>
+  <span class="spacer"></span>
+  <button class="btn small ghost" id="theme-toggle" title="切换主题">🖥️</button>
+  <span id="conn" class="conn online" title="实时连接状态">● 已连接</span>
+  <span class="path" data-base-path>输出：&lt;数据目录&gt;/小说创作/</span>
+</nav>
+
+<div class="container">
+  <div class="page-head">
+    <h1>✍️ 小说创作</h1>
+    <p>五阶段多角色流水线（背景 → 卷规划 → 细纲 → 主笔 → 润色 → 连续性 → 归档），每个角色可独立配置模型（见「模型配置」）。逐章流式生成，关键节点可人工审核。</p>
+  </div>
+
+  <div id="setup-summary" class="summary-bar" style="display:none"></div>
+
+  <div class="grid cols-2" id="main-grid">
+    <div class="card" id="setup-card">
+      <div class="card-head">
+        <h2 style="margin:0">小说信息</h2>
+        <button class="btn small ghost" id="setup-collapse" title="收起，把版面让给进度">收起 ›</button>
+      </div>
+      <label>书名（必填）</label>
+      <input id="title" placeholder="未命名小说">
+
+      <label>题材</label>
+      <div class="chips" id="genre-chips"></div>
+      <input id="genre" value="玄幻" placeholder="也可以自己写，例如「都市犯罪」">
+
+      <label>一句话创意</label>
+      <textarea id="premise" rows="2" placeholder="谁、要干什么、卡在哪。例如：心理学硕士入职营销公司，第三天发现自己在教话术员摧毁陌生人的判断力"></textarea>
+
+      <div class="row">
+        <div><label>目标读者</label><input id="audience" placeholder="如：18–35 男频、强节奏"></div>
+        <div><label>视角与人称</label>
+          <select id="pov">
+            <option value="">第三人称限知（默认，跟住主角）</option>
+            <option value="第一人称限知，只写「我」看到听到的">第一人称限知</option>
+            <option value="第三人称限知，跟住主角">第三人称限知</option>
+            <option value="第三人称全知，可进入不同人物内心">第三人称全知</option>
+            <option value="多视角轮换，每章固定一个人物的视角，不中途切换">多视角轮换（每章一切）</option>
+          </select>
+        </div>
+      </div>
+
+      <label>文风</label>
+      <input id="style" placeholder="如：冷峻、快节奏、少形容词、对白多">
+
+      <button type="button" class="more-toggle" id="more-toggle">
+        <span class="more-toggle__tri"></span>
+        <span class="more-toggle__label">更多设置</span>
+        <span class="more-toggle__hint">主题 · 禁忌 · 参考作品 · 篇幅 · 挂载</span>
+      </button>
+
+      <div id="more-box" style="display:none">
+        <label>核心主题</label>
+        <input id="theme" placeholder="如：复仇与救赎">
+
+        <label>禁忌与尺度（不得出现的内容）</label>
+        <textarea id="taboo" rows="2" placeholder="如：不写未成年恋爱、不写具体真实品牌、血腥点到为止"></textarea>
+
+        <label>参考作品（只借节奏与气质，不抄情节）</label>
+        <input id="reference-text" placeholder="如：节奏类似《诡秘之主》，单元剧推进">
+
+        <label>补充要求（可选）</label>
+        <input id="extra" placeholder="任何想让 AI 知道的，都可以写这儿">
+
+        <h3 style="margin-top:14px">篇幅</h3>
+        <div class="row">
+          <div><label>目标平台</label>
+            <select id="platform">
+              <option value="fanqie">番茄（免费·看在读）</option>
+              <option value="qimao">七猫（免费·看热度）</option>
+              <option value="qidian">起点（付费·看推荐）</option>
+              <option value="jjwxc">晋江（女频·看收藏）</option>
+              <option value="ciweimao">刺猬猫（二次元脑洞）</option>
+            </select>
+          </div>
+          <div><label>总字数</label><input id="total_words" type="number" value="100000"></div>
+          <div><label>每章字数</label><input id="words_per_chapter" type="number" value="2000"></div>
+        </div>
+        <div id="platform-hint" class="plan-hint" style="display:none"></div>
+        <div class="row">
+          <div><label>每批章节数</label><input id="batch_size" type="number" value="3"></div>
+          <div><label>卷字数</label><input id="volume_words" type="number" value="100000"></div>
+        </div>
+        <div id="plan-hint" class="plan-hint"></div>
+
+        <h3 style="margin-top:14px">挂载参考蒸馏（可选）</h3>
+        <p class="hint" style="margin:0 0 6px">把「知识蒸馏」产出的人物卡 / 世界观 / 情节脉络注入背景与写作环节。跟上面那格「参考作品」不是一回事：这里挂的是已经跑完蒸馏的文件。</p>
+        <select id="reference">
+          <option value="">— 不挂载 —</option>
+        </select>
+        <div id="reference-info" class="hint"></div>
+
+        <div class="kv" style="margin-top:8px">
+          <label class="checkbox"><input type="checkbox" id="skip_volume_review"> 跳过卷规划审核</label>
+          <label class="checkbox"><input type="checkbox" id="skip_outline_review"> 跳过细纲审核</label>
+          <label class="checkbox"><input type="checkbox" id="skip_body_review"> 跳过正文审核</label>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:12px">
+        <button class="btn primary" id="start">🚀 开始全流程创作</button>
+        <button class="btn danger" id="cancel" disabled>取消</button>
+      </div>
+    </div>
+
+
+    <div class="card">
+      <h2>进度</h2>
+      <div id="stage" class="steps"><span class="step">待启动</span></div>
+      <div id="meta" class="kv"></div>
+      <div id="timing" class="kv"></div>
+      <h3>实时输出</h3>
+      <div id="stream" class="stream">—</div>
+      <div id="review" style="margin-top:12px"></div>
+      <div id="recovery" style="margin-top:12px"></div>
+      <div id="download" style="margin-top:12px"></div>
+      <div id="issues-wrap" style="margin-top:12px;display:none">
+        <h3>一致性质检 <span id="issues-count" class="meta"></span>
+          <button class="btn small ghost" id="issues-clear" style="float:right">清空</button>
+        </h3>
+        <div id="issues" class="issues"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h2>章节</h2>
+    <div class="chapters-layout">
+      <div class="chapter-list" id="chapter-list">
+        <div class="empty">还没有章节</div>
+      </div>
+      <div class="chapter-reader">
+        <div class="reader-head">
+          <div class="tabs">
+            <button class="tab active" data-tab="preview">预览</button>
+            <button class="tab" data-tab="edit">编辑</button>
+            <button class="tab" data-tab="history">历史版本</button>
+          </div>
+          <div class="grow"></div>
+          <span id="reader-title" class="hint"></span>
+          <button class="btn small" id="save-chapter" disabled>💾 保存修改</button>
+        </div>
+        <div id="reader-preview" class="md-body reader-body">选择左侧章节查看正文</div>
+        <textarea id="reader-edit" class="reader-body" style="display:none" spellcheck="false"></textarea>
+        <div id="reader-history" class="reader-body" style="display:none"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" id="doc-card" style="margin-top:16px">
+    <div class="card-head">
+      <h2 style="margin:0">设定与细纲（可随时改）</h2>
+      <div class="grow"></div>
+      <select id="doc-kind">
+        <option value="bible">背景设定</option>
+        <option value="volume_plan">本卷规划</option>
+        <option value="batch_outline">本批细纲</option>
+        <option value="chapter_outline">单章细纲</option>
+      </select>
+      <input id="doc-chapter" type="number" min="1" value="1" style="width:70px" title="章号（仅单章细纲要填）">
+      <button class="btn small ghost" id="doc-load">载入</button>
+      <button class="btn small" id="doc-save">💾 保存</button>
+    </div>
+    <p class="hint" style="margin:0 0 8px">审核闸门只在生成那一刻开一次，过了就没有入口；这里随时能改。<b>改完只影响后续章节，已写好的不会自动重写。</b></p>
+    <textarea id="doc-text" class="reader-body" style="display:block;min-height:260px" spellcheck="false" placeholder="先载入再编辑"></textarea>
+  </div>
+
+  <div class="card" id="card-lib" style="margin-top:16px">
+    <div class="card-head">
+      <h2 style="margin:0">设定卡片（人物 / 世界观 / 灵感）</h2>
+      <div class="grow"></div>
+      <span class="hint" id="card-count"></span>
+    </div>
+    <p class="hint" style="margin:0 0 8px">卡片是<b>你自己定的</b>，跟 AI 生成的背景设定冲突时<b>以卡片为准</b>。写每一章时按相关度自动挑 6 张塞进提示词，不用整篇手贴。还没开跑也能先写，开跑时直接带进背景设定。</p>
+    <div class="row">
+      <div>
+        <label>类型</label>
+        <select id="card-kind">
+          <option value="character">人物</option>
+          <option value="world">世界观</option>
+          <option value="idea">灵感</option>
+        </select>
+      </div>
+      <div style="flex:2">
+        <label>标题</label>
+        <input id="card-title" placeholder="例如：林砚 / 天渊城 / 章末反转的点子">
+      </div>
+    </div>
+    <label>内容</label>
+    <textarea id="card-body" class="reader-body" style="display:block;min-height:110px" spellcheck="false" placeholder="性格、目的、说话方式、不能改的设定、必须回收的伏笔…"></textarea>
+    <div class="row" style="margin-top:8px;align-items:center">
+      <button class="btn small" id="card-save">＋ 新增卡片</button>
+      <button class="btn small ghost" id="card-clear">清空输入</button>
+      <div class="grow"></div>
+      <span class="hint" id="card-tip"></span>
+    </div>
+    <div id="card-list" class="list" style="margin-top:10px"><div class="empty">还没有卡片</div></div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h2>创作历史</h2>
+    <div id="wf-bar"></div>
+    <div id="history" class="list"><div class="empty">加载中…</div></div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+<script>
+let es = null;
+let state = null;
+let curWfId = "";   // 当前正在看的作品 id：state 被打烂时靠它兜底拉全量
+// 注意：$ 由 app.js 统一提供，此处不可重复声明（否则整段脚本 SyntaxError）
+
+const STAGE_KEYS = ["background", "outline", "chapter_outline", "writer", "polisher", "continuity", "archiver"];
+const STAGE_LABELS = { background: "背景设定", outline: "卷规划", chapter_outline: "章节细纲", writer: "主笔创作", polisher: "润色修改", continuity: "连续性", archiver: "归档" };
+
+let buf = null;                 // 流式文本缓冲（rAF 批量 append）
+let reviewKey = "";            // 当前审核框的标识，用于避免重建冲掉用户输入
+let pendingChapterEdits = {};  // 手工改过的章节，审核通过时一并提交
+let lastFeedback = "";         // 上一轮提的修改意见：重写后面板会重建，留在框里方便连着微调
+let currentChapter = null;
+let readerTab = "preview";
+let runStart = 0, baseChapters = 0;
+// 卡住检测：模型挂起 / 网络断了但状态还是 running 时，靠最后一条事件的时间判定。
+// 只看 status 的话，这种「假 running」永远等不到面板出现，项目就真废了。
+let lastEventAt = 0;
+const STUCK_MS = 90_000;
+
+function setConn(kind, extra) {
+  const el = $("conn");
+  if (!el) return;
+  const map = {
+    online: ["● 已连接", "online"],
+    reconnecting: [`⟳ 重连中${extra ? "（第 " + extra + " 次）" : ""}`, "warn"],
+    offline: ["○ 已断开", "offline"],
+  };
+  const [text, cls] = map[kind] || map.online;
+  el.textContent = text;
+  el.className = "conn " + cls;
+}
+
+function renderStage() {
+  if (!state) { $("stage").innerHTML = '<span class="step">待启动</span>'; return; }
+  if (!state.steps) state.steps = {};
+  $("stage").innerHTML = STAGE_KEYS.map((k) => {
+    const st = (state.steps && state.steps[k] && state.steps[k].status) || "pending";
+    return `<span class="step ${st}">${STAGE_LABELS[k] || k}</span>`;
+  }).join("");
+  if (state.status === "done") $("stage").innerHTML += '<span class="step done">✅ 全书完成</span>';
+  $("meta").innerHTML = `
+    <span class="pill">状态：${esc(state.status)}</span>
+    <span class="pill">已写 ${state.chapters_count || 0} 章</span>
+    <span class="pill">第 ${state.current_chapter || 0}/${state.input ? state.input.chapters : "?"} 章</span>
+    ${state.reference_name ? '<span class="pill">参考：' + esc(state.reference_name) + "</span>" : ""}
+    ${state.error_message ? '<span class="pill" style="color:#dc2626">' + esc(state.error_message) + "</span>" : ""}`;
+  renderSummary();
+}
+
+function fmtDur(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  if (h) return `${h}小时${String(m).padStart(2, "0")}分`;
+  if (m) return `${m}分${String(sec).padStart(2, "0")}秒`;
+  return `${sec}秒`;
+}
+
+function renderTiming() {
+  const el = $("timing");
+  if (!state || !runStart || state.status === "done") { el.innerHTML = ""; return; }
+  const elapsed = Date.now() - runStart;
+  const total = (state.input && state.input.chapters) || 0;
+  const done = state.chapters_count || 0;
+  const made = done - baseChapters;
+  let eta = "";
+  if (made > 0) {
+    const per = elapsed / made;
+    const left = Math.max(0, total - done);
+    eta = `<span class="pill">预计剩余 ${fmtDur(per * left)}</span>`;
+  }
+  el.innerHTML = `<span class="pill">已运行 ${fmtDur(elapsed)}</span>${eta}` +
+    (made > 0 ? `<span class="pill">约 ${fmtDur(elapsed / made)}/章</span>` : "");
+}
+
+function renderReview() {
+  const r = $("review");
+  if (!state || !state.status || !state.status.startsWith("awaiting_")) { r.innerHTML = ""; reviewKey = ""; return; }
+  if (!state.steps) { r.innerHTML = ""; reviewKey = ""; pullWorkflow(); return; }
+  const map = {
+    awaiting_background_review: { key: "background", title: "✍️ 审核背景设定", edit: true },
+    awaiting_review: { key: "outline", title: "✍️ 审核本卷规划", edit: true },
+    awaiting_chapter_review: { key: "chapter_outline", title: "✍️ 审核本轮细纲", edit: true },
+    awaiting_body_review: { key: "body", title: "✍️ 审核正文（可直接确认）", edit: false },
+    awaiting_handoff_review: { key: "handoff", title: "✍️ 卷末交接审核", edit: false },
+  };
+  const info = map[state.status];
+  if (!info) { r.innerHTML = ""; reviewKey = ""; return; }
+
+  // 关键：同一个审核节点下，任何 step_update / progress 事件都会走到这里。
+  // 以前无条件 innerHTML 重建，用户正在敲的卷规划/细纲会被瞬间清空。
+  const key = `${state.status}|${info.key}|${state.current_chapter}|${state.current_volume}`;
+  if (key === reviewKey) return;
+  reviewKey = key;
+
+  let body = "";
+  if (info.edit) {
+    const txt = (state.steps[info.key] && state.steps[info.key].output) || "";
+    // 整篇两万字丢给作者手改不现实，而「全部重来」只会用同一套提示词把同一个错再猜一遍。
+    // 所以给一条「说一句 → 只改这句」的通道：意见优先于整篇覆盖。
+    body = `<textarea id="review-text" style="min-height:200px">${esc(txt)}</textarea>
+      <div class="hint" style="margin-top:10px">
+        哪里不对，直接说给 AI 听——例如「京东是指京东商城，不是东京东部，全书不要出现日本校园设定」。
+        它会只改你点名的部分，其余段落原样保留，改完仍停在这一步，可以继续说，直到满意再确认。
+      </div>
+      <div style="display:flex;gap:8px;margin-top:6px;align-items:center">
+        <input id="review-feedback" placeholder="想改哪里？一句话就行" style="flex:1" value="${esc(lastFeedback)}">
+        <button class="btn" id="revise">🔁 按意见重写</button>
+      </div>`;
+  } else if (state.status === "awaiting_body_review") {
+    const chs = (state.chapter_states || []).filter((c) => c.has_polished).slice(-3);
+    const edits = Object.keys(pendingChapterEdits).length;
+    body = '<div class="hint">最近完成的章节（润色稿）已就绪' +
+      (edits ? `，另有 <b>${edits}</b> 章手工修改将随本次确认提交` : "") + '，确认即继续下一轮：</div>' +
+      chs.map((c) => `<div class="pill">第 ${c.no} 章 · 润色稿已生成</div>`).join(" ");
+  } else {
+    body = '<div class="hint">确认本卷交接信息，进入下一卷。</div>';
+  }
+  r.innerHTML = `<div class="card" style="background:var(--panel-2)">
+      <h3 style="margin-top:0">${info.title}</h3>${body}
+      <div style="margin-top:10px"><button class="btn success" id="approve">确认并继续</button></div>
+    </div>`;
+  const reviseBtn = $("revise");
+  if (reviseBtn) reviseBtn.onclick = async () => {
+    const fb = ($("review-feedback").value || "").trim();
+    if (!fb) { toast("先写一句要改什么，比如「京东是京东商城」", true); return; }
+    lastFeedback = fb;
+    reviseBtn.disabled = true;
+    reviseBtn.textContent = "重写中…（下方进度可见）";
+    try {
+      const res = await API.post(`/api/workflows/${state.id}/revise`, { feedback: fb });
+      toast(res.note || `已按意见重写（${res.chars} 字）`);
+      reviewKey = "";           // 强制重建，把新文本灌回输入框
+      await pullWorkflow();
+    } catch (e) {
+      toast("重写失败：" + e.message, true);
+      reviseBtn.disabled = false;
+      reviseBtn.textContent = "🔁 按意见重写";
+    }
+  };
+  $("approve").onclick = async () => {
+    const txt = info.edit ? $("review-text").value : "";
+    const edits = Object.assign({}, pendingChapterEdits);
+    const btn = $("approve");
+    btn.disabled = true;
+    try {
+      await API.post(`/api/workflows/${state.id}/approve`, { outline: txt, chapters: edits });
+      pendingChapterEdits = {};
+      reviewKey = "";
+      // 确认成功后服务端会立刻继续跑。接口返回的 to_dict 可能是「刚放开事件锁」
+      // 那一瞬的快照（还带着 awaiting_），拿它直接渲染会让按钮原地复活、再点一次
+      // 就撞 409。这里先乐观地把面板收掉，再拉一次服务端权威状态对齐。
+      state.status = "running";
+      $("review").innerHTML = ""; reviewKey = "";
+      renderStage(); renderRecovery();
+      setTimeout(pullWorkflow, 400);
+    } catch (e) {
+      toast("确认失败：" + e.message, true);
+      reviewKey = "";
+      renderReview();
+    }
+  };
+}
+
+function renderDownload() {
+  const d = $("download");
+  if (state && state.status === "done" && state.archive_path) {
+    d.innerHTML = `<a class="btn primary" href="/api/workflows/${state.id}/download">⬇️ 下载全书</a>`;
+  } else d.innerHTML = "";
+}
+
+// ---------- 视图切换：填设定 / 看进度 ----------
+// 开跑之后表单就没用了，占着半屏很碍事。这里收成一行摘要，
+// 想改设定再展开，版面全留给进度和正文。
+let viewMode = "setup";
+
+function setView(mode) {
+  viewMode = mode;
+  const grid = $("main-grid"), card = $("setup-card"), bar = $("setup-summary");
+  const running = mode === "running";
+  card.style.display = running ? "none" : "";
+  bar.style.display = running ? "" : "none";
+  grid.classList.toggle("single", running);
+  renderSummary();
+}
+
+function renderSummary() {
+  const bar = $("setup-summary");
+  if (!bar || viewMode !== "running") return;
+  const inp = (state && state.input) || {};
+  const title = inp.title || "未命名小说";
+  const bits = [
+    inp.genre,
+    inp.chapters ? `${inp.chapters} 章` : "",
+    inp.words_per_chapter ? `每章 ${inp.words_per_chapter} 字` : "",
+  ].filter(Boolean).join(" · ");
+  const chapters = state ? state.chapters_count || 0 : 0;
+  // 状态事件很密集，内容没变就别重写 DOM（否则按钮会不停闪）
+  const html = `
+    <b>${esc(title)}</b>
+    <span class="meta">${esc(bits)}</span>
+    ${chapters ? `<span class="pill ok">已完成 ${chapters} 章</span>` : ""}
+    <span class="grow"></span>
+    <button class="btn small" id="setup-expand">✏️ 修改设定</button>
+    <button class="btn small ghost" id="new-book">➕ 新建一部</button>`;
+  if (bar._html === html) return;
+  bar._html = html;
+  bar.innerHTML = html;
+  $("setup-expand").onclick = () => setView("setup");
+  $("new-book").onclick = () => {
+    if (es) es.close();
+    state = null; runStart = 0; reviewKey = ""; issues = [];
+    buf = buf || createTextBuffer($("stream"));
+    buf.clear();
+    $("stage").innerHTML = '<span class="step">待启动</span>';
+    $("meta").innerHTML = ""; $("timing").innerHTML = "";
+    $("review").innerHTML = ""; $("recovery").innerHTML = "";
+    $("download").innerHTML = "";
+    renderChapterList([]); renderIssues();
+    setView("setup");
+  };
+}
+
+// ---------- 出错 / 卡住后的恢复 ----------
+// 以前后端有 retry 接口但前端没有任何入口，某一步一崩，整部书就只能重开一本。
+const RESTART_MODES = {
+  step: { label: "🔁 重试本步", desc: "只重跑出错的这一步，已写好的章节不受影响。网络抖动、模型抽风用这个。", danger: false },
+  chapter: { label: "✍️ 重写本章", desc: "作废当前这一章的正文与润色，从主笔重新写。细纲保留，同批其他章不受影响。", danger: false },
+  all: { label: "♻️ 全部重来", desc: "清空全部产出，只保留这里填的设定，从背景设定重新开局。已写的章节会全部丢失。", danger: true },
+};
+
+let recoveryKey = "";
+function renderRecovery() {
+  const r = $("recovery");
+  if (!r) return;
+  if (!state) { r.innerHTML = ""; recoveryKey = ""; return; }
+  // 出错、被中断，或者「状态还在跑但很久没动静」——最后一种最容易被忽略，
+  // 模型挂起时 status 一直是 running，不检测的话永远不会出现这个入口。
+  const errored = state.status === "error" || state.status === "interrupted";
+  const idleMs = lastEventAt ? Date.now() - lastEventAt : 0;
+  const frozen = state.status === "running" && idleMs > STUCK_MS;
+  if (!errored && !frozen) { r.innerHTML = ""; recoveryKey = ""; return; }
+  // 巡检定时器每 15 秒调一次；状态没变就别重建 DOM，否则鼠标悬停的说明文字会被重置
+  const key = [state.id, state.status, errored, frozen, Math.floor(idleMs / 60000)].join("|");
+  if (key === recoveryKey) return;
+  recoveryKey = key;
+  const mins = Math.max(1, Math.round(idleMs / 60000));
+  const err = state.error_message
+    ? `<div class="hint" style="color:var(--err);margin-bottom:8px">出错原因：${esc(state.error_message)}</div>`
+    : (frozen ? `<div class="hint" style="color:var(--warn);margin-bottom:8px">已经 ${mins} 分钟没有任何新内容了，可能是模型挂起或网络断了。</div>` : "");
+  r.innerHTML = `<div class="recovery">
+      <h3 style="margin-top:0">${frozen && !errored ? "好像卡住了，选一种方式继续" : "这一步没能跑完，选一种方式继续"}</h3>
+      ${err}
+      ${Object.entries(RESTART_MODES).map(([m, cfg]) => `
+        <button class="btn ${cfg.danger ? "danger" : ""}" data-mode="${m}" title="${esc(cfg.desc)}">${cfg.label}</button>
+      `).join(" ")}
+      <div id="recovery-desc" class="hint"></div>
+    </div>`;
+  r.querySelectorAll("[data-mode]").forEach((b) => {
+    const cfg = RESTART_MODES[b.dataset.mode];
+    b.onmouseenter = () => { $("recovery-desc").textContent = cfg.desc; };
+    b.onclick = () => doRestart(b.dataset.mode, cfg);
+  });
+  $("recovery-desc").textContent = RESTART_MODES.step.desc;
+}
+
+async function doRestart(mode, cfg) {
+  if (cfg.danger && !confirm(`${cfg.desc}\n\n确定要全部重来吗？此操作不可撤销。`)) return;
+  try {
+    await API.post(`/api/workflows/${state.id}/restart`, { mode });
+    toast(mode === "step" ? "已重新提交这一步" : mode === "chapter" ? "正在重写本章" : "已从头重新开始");
+    // 重新订阅，否则新任务的事件收不到
+    if (es) es.close();
+    issues = []; renderIssues();
+    reviewKey = "";
+    buf = buf || createTextBuffer($("stream"));
+    buf.clear();
+    openWF(state.id);
+  } catch (e) { toast("重启失败：" + e.message, true); }
+}
+
+// ---------- 章节列表 / 阅读 ----------
+function renderChapterList(chapters) {
+  const el = $("chapter-list");
+  if (!chapters || !chapters.length) { el.innerHTML = '<div class="empty">还没有章节</div>'; return; }
+  el.innerHTML = chapters.map((c) => {
+    const cls = c.no === currentChapter ? "chapter-item active" : "chapter-item";
+    const flag = c.has_polished ? "润色" : (c.has_draft ? "初稿" : "待写");
+    return `<div class="${cls}" data-no="${c.no}">
+      <div class="chapter-no">第 ${c.no} 章</div>
+      <div class="chapter-title">${esc(c.title || "（无标题）")}</div>
+      <div class="chapter-meta"><span class="pill ${c.has_polished ? "ok" : ""}">${flag}</span>${c.words ? '<span class="pill">' + c.words + " 字</span>" : ""}</div>
+    </div>`;
+  }).join("");
+  el.querySelectorAll(".chapter-item").forEach((it) => {
+    it.onclick = () => openChapter(Number(it.dataset.no));
+  });
+}
+
+async function loadChapters(id) {
+  try {
+    const r = await API.get(`/api/workflows/${id}/chapters?light=1`);
+    renderChapterList(r.chapters);
+  } catch (e) { /* 章节还没有生成，忽略 */ }
+}
+
+async function openChapter(no) {
+  if (!state) return;
+  currentChapter = no;
+  const r = await API.get(`/api/workflows/${state.id}/chapters/${no}`);
+  $("reader-title").textContent = `第 ${no} 章 · ${r.title || "（无标题）"} · ${r.body.length} 字`;
+  $("reader-edit").value = r.body;
+  $("reader-preview").innerHTML = mdRender(r.body);
+  renderHistory(r.history || []);
+  $("save-chapter").disabled = true;
+  document.querySelectorAll(".chapter-item").forEach((it) => {
+    it.classList.toggle("active", Number(it.dataset.no) === no);
+  });
+  switchTab(readerTab);
+}
+
+function renderHistory(items) {
+  const el = $("reader-history");
+  if (!items.length) { el.innerHTML = '<div class="empty">还没有历史版本（重新生成同一章时会自动留存上一版）</div>'; return; }
+  el.innerHTML = items.map((h) => `
+    <div class="item">
+      <div class="grow"><div><b>${esc(h.name)}</b></div><div class="meta">${h.words} 字 · ${Math.round(h.size / 1024)} KB</div></div>
+      <button class="btn small" data-hist="${esc(h.name)}">查看</button>
+    </div>`).join("");
+  el.querySelectorAll("[data-hist]").forEach((b) => {
+    b.onclick = async () => {
+      const r = await API.get(`/api/workflows/${state.id}/chapters/${currentChapter}`);
+      const hit = (r.history || []).find((x) => x.name === b.dataset.hist);
+      if (hit) { $("reader-preview").innerHTML = mdRender(hit.preview + "\n\n…（更多内容请到输出目录的 .history/ 查看）"); switchTab("preview"); }
+    };
+  });
+}
+
+function switchTab(tab) {
+  readerTab = tab;
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === tab));
+  $("reader-preview").style.display = tab === "preview" ? "" : "none";
+  $("reader-edit").style.display = tab === "edit" ? "" : "none";
+  $("reader-history").style.display = tab === "history" ? "" : "none";
+}
+
+document.querySelectorAll(".tab").forEach((t) => t.onclick = () => switchTab(t.dataset.tab));
+
+$("reader-edit").oninput = () => { $("save-chapter").disabled = false; };
+$("save-chapter").onclick = async () => {
+  if (!state || !currentChapter) return;
+  const body = $("reader-edit").value;
+  try {
+    await fetch(`/api/workflows/${state.id}/chapters/${currentChapter}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body }),
+    });
+    pendingChapterEdits[String(currentChapter)] = body;
+    $("reader-preview").innerHTML = mdRender(body);
+    $("save-chapter").disabled = true;
+    toast("已保存第 " + currentChapter + " 章修改");
+    loadChapters(state.id);
+  } catch (e) { toast("保存失败：" + e.message, true); }
+};
+
+// ---------- 设定 / 卷纲 / 细纲 的随时编辑 ----------
+async function loadDoc() {
+  if (!state) { toast("先有一个作品才能改设定", true); return; }
+  const kind = $("doc-kind").value;
+  const chapter = kind === "chapter_outline" ? Number($("doc-chapter").value) || 1 : null;
+  try {
+    const q = "/api/workflows/" + state.id + "/doc?kind=" + encodeURIComponent(kind) + (chapter ? "&chapter=" + chapter : "");
+    const d = await API.get(q);
+    $("doc-text").value = d.text || "";
+    $("doc-save").disabled = false;
+    if (!d.text) toast("这份文档还是空的（还没生成到这一步）", true);
+  } catch (e) { toast("载入失败：" + e.message, true); }
+}
+
+async function saveDoc() {
+  if (!state) { return; }
+  const kind = $("doc-kind").value;
+  const chapter = kind === "chapter_outline" ? Number($("doc-chapter").value) || 1 : null;
+  const text = $("doc-text").value.trim();
+  if (!text) { toast("内容为空", true); return; }
+  $("doc-save").disabled = true;
+  try {
+    const r = await API.put("/api/workflows/" + state.id + "/doc", { kind, text, chapter });
+    toast("已保存（" + r.chars + " 字）。" + (r.note || ""));
+    loadDoc();
+  } catch (e) {
+    toast("保存失败：" + e.message, true);
+  } finally {
+    $("doc-save").disabled = false;
+  }
+}
+
+if ($("doc-load")) $("doc-load").onclick = loadDoc;
+if ($("doc-save")) $("doc-save").onclick = saveDoc;
+if ($("doc-kind")) $("doc-kind").onchange = () => {
+  $("doc-chapter").style.display = $("doc-kind").value === "chapter_outline" ? "" : "none";
+};
+$("doc-chapter").style.display = "none";
+
+// ---------- 启动 / 订阅 ----------
+// ---------- 小说信息表单：题材 chips / 更多设置 / 字段收集 ----------
+const GENRE_PRESETS = ["玄幻", "都市", "悬疑", "科幻", "仙侠", "历史",
+  "军事", "言情", "校园", "末世", "无限流", "宫斗", "武侠", "轻小说"];
+
+(function initSetup() {
+  const chips = $("genre-chips");
+  const input = $("genre");
+  if (chips && input) {
+    chips.innerHTML = GENRE_PRESETS.map((g) => `<button type="button" class="chip" data-g="${g}">${g}</button>`).join("");
+    const paint = () => {
+      const cur = input.value.trim();
+      chips.querySelectorAll(".chip").forEach((b) => b.classList.toggle("chip--on", b.dataset.g === cur));
+    };
+    chips.onclick = (e) => {
+      const b = e.target.closest(".chip");
+      if (!b) return;
+      input.value = input.value.trim() === b.dataset.g ? "" : b.dataset.g;
+      paint();
+    };
+    input.addEventListener("input", paint);
+    paint();
+  }
+
+  const toggle = $("more-toggle"), box = $("more-box");
+  if (toggle && box) {
+    toggle.onclick = () => {
+      const open = box.style.display !== "none";
+      box.style.display = open ? "none" : "block";
+      toggle.classList.toggle("more-toggle--open", !open);
+    };
+    // 已经填了折叠区里的内容（比如从旧作品复填），就别把人的东西藏起来
+    const filled = ["theme", "taboo", "reference-text", "extra"].some((id) => ($(id) && $(id).value.trim()));
+    if (filled) { box.style.display = "block"; toggle.classList.add("more-toggle--open"); }
+  }
+})();
+
+// 总字数 / 每章字数 / 每批 / 卷字数 这四格不是独立的：章数是算出来的。
+// 以前填完就开跑，跑到 30 章才发现「原来要写 50 章」，或者把总字数改大之后
+// 章数悄悄翻倍而没人提示。这里把推算结果实时摊在表单上，并把后端的钳制规则
+// 提前告诉人。数字规则与 src/creation/engine.py 的 NovelInput.from_dict 保持一致。
+const PLAN_LIMIT = { wordsPerChapter: [500, 20000], total: [500, 10000000], chapters: 500 };
+
+function updatePlanHint() {
+  const box = $("plan-hint");
+  if (!box) return;
+  const total = Number($("total_words").value) || 0;
+  const wpc = Number($("words_per_chapter").value) || 0;
+  const batch = Math.max(1, Math.min(20, Number($("batch_size").value) || 3));
+  const volWords = Number($("volume_words").value) || 0;
+  if (!total || !wpc) { box.textContent = ""; box.className = "plan-hint"; return; }
+
+  const raw = Math.ceil(total / wpc);
+  const chapters = Math.max(1, Math.min(raw, PLAN_LIMIT.chapters));
+  const batches = Math.ceil(chapters / batch);
+  const notes = [];
+  if (total < PLAN_LIMIT.total[0] || total > PLAN_LIMIT.total[1]) notes.push(`总字数会被夹到 ${PLAN_LIMIT.total[0]}~${PLAN_LIMIT.total[1]}`);
+  if (wpc < PLAN_LIMIT.wordsPerChapter[0] || wpc > PLAN_LIMIT.wordsPerChapter[1]) notes.push(`每章字数会被夹到 ${PLAN_LIMIT.wordsPerChapter[0]}~${PLAN_LIMIT.wordsPerChapter[1]}`);
+  if (raw > PLAN_LIMIT.chapters) notes.push(`按这个比例要写 ${raw} 章，超过上限，实际只写 ${PLAN_LIMIT.chapters} 章`);
+  if (volWords && volWords < wpc * batch) notes.push("卷字数比「每章字数 × 每批章节数」还小，一卷装不下一批");
+  if (volWords && volWords < total && chapters > batch) {
+    const volPer = Math.max(1, Math.round(volWords / wpc));
+    notes.push(`一卷约 ${volPer} 章，全书约 ${Math.ceil(chapters / volPer)} 卷`);
+  }
+
+  const head = `将写 <b>${chapters}</b> 章 · 分 <b>${batches}</b> 批细纲 · 满篇约 <b>${(chapters * wpc).toLocaleString()}</b> 字`;
+  box.innerHTML = head + (notes.length ? `<div class="plan-warn">⚠️ ${notes.join("；")}</div>` : "");
+  box.className = "plan-hint" + (notes.length ? " plan-hint--warn" : "");
+}
+
+["total_words", "words_per_chapter", "batch_size", "volume_words"].forEach((id) => {
+  const el = $(id);
+  if (el) el.addEventListener("input", updatePlanHint);
+});
+updatePlanHint();
+
+// ---------- 平台口径（A1）----------
+// 选平台 → 自动把每章字数套到平台默认档位，并把黄金三章口径摊出来。
+// 只动「每章字数」这一格（作者手动改过就不再自动覆盖，尊重手改）。
+let platformTouched = false;
+async function applyPlatform() {
+  const sel = $("platform"), hint = $("platform-hint");
+  if (!sel || !hint) return;
+  const pf = sel.value;
+  if (!platformTouched) {
+    try {
+      const total = Number($("total_words").value) || 100000;
+      const r = await API.get(`/api/platforms/recommend?platform=${pf}&total_words=${total}`);
+      $("words_per_chapter").value = r.words_per_chapter;
+      updatePlanHint();
+      hint.style.display = "";
+      hint.innerHTML = `<b>${r.label}</b>·每章默认 ${r.words_per_chapter} 字（区间 ${r.words_range[0]}–${r.words_range[1]}）·约 ${r.chapters} 章 — ${r.note}<div>黄金三章口径：${r.golden3}</div>`;
+    } catch (e) { hint.style.display = "none"; }
+  }
+  platformTouched = false;
+}
+const platformSel = $("platform");
+if (platformSel) {
+  platformSel.addEventListener("change", () => { platformTouched = false; applyPlatform(); });
+  applyPlatform();
+}
+
+// ---------- 设定卡片 ----------
+// 开跑前还没有作品目录可写，卡片先存在页面里（pendingCards），
+// 点「开始创作」时一起 POST /api/run 带过去，由后端落盘到 bible/cards.json。
+// 开跑之后编辑就走 /api/workflows/{id}/cards，即时生效。
+let pendingCards = [];
+let editingCardId = null;
+
+function wfId() { return state && state.id ? state.id : ""; }
+
+async function loadCards() {
+  const id = wfId();
+  if (!id) { renderCards(); return; }
+  try {
+    const r = await API.get("/api/workflows/" + id + "/cards");
+    pendingCards = r.cards || [];
+  } catch (e) { /* 没有卡片文件时后端返回空列表，这里不该抛 */ }
+  renderCards();
+}
+
+function renderCards() {
+  const box = $("card-list"), tip = $("card-tip"), count = $("card-count");
+  if (!box) return;
+  const kinds = { character: "人物", world: "世界观", idea: "灵感" };
+  count.textContent = pendingCards.length ? pendingCards.length + " 张" : "";
+  tip.textContent = wfId() ? "" : "还没开跑：这些卡片会在点「开始创作」时一起带进去";
+  if (!pendingCards.length) { box.innerHTML = '<div class="empty">还没有卡片</div>'; return; }
+  box.innerHTML = pendingCards.map((c) => {
+    const body = (c.body || "").trim();
+    const short = body.length > 90 ? body.slice(0, 90) + "…" : body;
+    return '<div class="row" style="display:block"><div class="row__label">' +
+      '<b>' + esc(c.title) + '</b> <span class="chip chip--on" style="font-size:11px">' + (kinds[c.kind] || "设定") + '</span>' +
+      '</div><div class="hint" style="white-space:pre-wrap">' + esc(short) + '</div>' +
+      '<div style="margin-top:6px"><button class="btn small ghost" data-card-edit="' + esc(c.id) + '">编辑</button> ' +
+      '<button class="btn small ghost" data-card-del="' + esc(c.id) + '">删除</button></div></div>';
+  }).join("");
+}
+
+function esc(v) {
+  return String(v == null ? "" : v).replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
+}
+
+async function saveCard() {
+  const kind = $("card-kind").value, title = $("card-title").value.trim(), body = $("card-body").value.trim();
+  if (!title) { toast("先写个标题", true); return; }
+  const id = wfId();
+  if (!id) {
+    if (editingCardId) {
+      const i = pendingCards.findIndex((c) => c.id === editingCardId);
+      if (i >= 0) pendingCards[i] = { ...pendingCards[i], kind, title, body };
+    } else {
+      pendingCards.push({ id: "p" + Date.now().toString(36), kind, title, body });
+    }
+    editingCardId = null; $("card-save").textContent = "＋ 新增卡片"; renderCards();
+    return;
+  }
+  try {
+    if (editingCardId) {
+      await API.put("/api/workflows/" + id + "/cards/" + editingCardId, { kind, title, body });
+    } else {
+      await API.post("/api/workflows/" + id + "/cards", { kind, title, body });
+    }
+    editingCardId = null; $("card-save").textContent = "＋ 新增卡片";
+    $("card-title").value = ""; $("card-body").value = "";
+    await loadCards(); toast("卡片已保存");
+  } catch (e) { toast("保存失败：" + e.message, true); }
+}
+
+document.addEventListener("click", async (ev) => {
+  const editId = ev.target.getAttribute && ev.target.getAttribute("data-card-edit");
+  const delId = ev.target.getAttribute && ev.target.getAttribute("data-card-del");
+  if (editId) {
+    const card = pendingCards.find((c) => c.id === editId); if (!card) return;
+    editingCardId = editId;
+    $("card-kind").value = card.kind || "character";
+    $("card-title").value = card.title || "";
+    $("card-body").value = card.body || "";
+    $("card-save").textContent = "💾 保存修改";
+    return;
+  }
+  if (delId) {
+    const id = wfId();
+    if (!id) { pendingCards = pendingCards.filter((c) => c.id !== delId); renderCards(); return; }
+    if (!confirm("删掉这张卡片？")) return;
+    try { await API.del("/api/workflows/" + id + "/cards/" + delId); await loadCards(); }
+    catch (e) { toast("删除失败：" + e.message, true); }
+  }
+});
+
+$("card-save").addEventListener("click", saveCard);
+renderCards();
+$("card-clear").addEventListener("click", () => {
+  editingCardId = null; $("card-title").value = ""; $("card-body").value = "";
+  $("card-save").textContent = "＋ 新增卡片";
+});
+
+async function startCreate() {
+  if (es) es.close();
+  const platform = $("platform") ? $("platform").value : "";
+  const input = {
+    title: $("title").value.trim() || "未命名小说",
+    genre: $("genre").value.trim(),
+    audience: $("audience").value.trim(),
+    theme: $("theme").value.trim(),
+    premise: $("premise").value.trim(),
+    extra: $("extra").value.trim(),
+    style: $("style").value.trim(),
+    pov: $("pov").value.trim(),
+    taboo: $("taboo").value.trim(),
+    reference: $("reference-text").value.trim(),
+    platform,
+    total_words: Number($("total_words").value) || 100000,
+    words_per_chapter: Number($("words_per_chapter").value) || 2000,
+    batch_size: Number($("batch_size").value) || 3,
+    volume_words: Number($("volume_words").value) || 100000,
+    skip_volume_review: $("skip_volume_review").checked,
+    skip_outline_review: $("skip_outline_review").checked,
+    skip_body_review: $("skip_body_review").checked,
+  };
+  $("start").disabled = true; $("cancel").disabled = false;
+  buf = buf || createTextBuffer($("stream"));
+  buf.clear();
+  state = null; renderStage();
+  currentChapter = null; renderChapterList([]);
+  runStart = Date.now(); baseChapters = 0;
+  try {
+    const r = await API.post("/api/run", {
+      input, reference_path: $("reference").value || "",
+      // 表单里先写的卡片跟着一起进去：背景设定是第一环，晚一步就白写
+      cards: pendingCards.map((c) => ({ kind: c.kind, title: c.title, body: c.body })),
+    });
+    pendingCards = []; editingCardId = null; renderCards();
+    setView("running");   // 开跑了就把表单收起来，版面让给进度
+    openWF(r.workflow_id);
+    loadHistory();
+  } catch (e) { toast("启动失败：" + e.message, true); $("start").disabled = false; $("cancel").disabled = true; }
+}
+
+function openWF(id) {
+  if (es) es.close();
+  curWfId = id;
+  buf = buf || createTextBuffer($("stream"));
+  reviewKey = "";
+  setView("running");   // 选中/进入某个项目后，同样收起表单
+  lastEventAt = Date.now();   // 刚连上，先记一次，避免误判成卡住
+  es = openStream(`/api/workflows/${id}/stream`, (obj) => {
+    const d = obj.data;
+    lastEventAt = Date.now();
+    // 事件分两类，绝不能混为一谈：
+    //   1) 带完整工作流状态的（snapshot / start / done / end / error / *_review_required）
+    //   2) 只带局部信息的（step_update / progress / chunk / warn / chapter_done）
+    // 以前把 step_update 和 progress 也当成 1) 直接 state = d，而它们的载荷里没有
+    // status / steps / id，赋完之后 state 就被打烂：status 变成那一步的 "running"，
+    // steps 变 undefined。于是引擎在审核门发出 background_review_required /
+    // chapter_review_required 等事件时（这些名字又不在白名单里，直接丢弃），
+    // 页面永远停在 "running"，审核按钮渲染不出来，90 秒后还被判成"好像卡住了"。
+    // ——这就是「明明该我审核了，却没有审核按钮」的根因。
+    const fullState = obj.event === "snapshot" || obj.event === "start" || obj.event === "done"
+      || obj.event === "end" || obj.event === "error" || obj.event === "restart"
+      || obj.event === "background_review_required" || obj.event === "review_required"
+      || obj.event === "chapter_review_required" || obj.event === "body_review_required"
+      || obj.event === "handoff_review_required";
+    const reviewGate = obj.event.endsWith("_review_required");
+
+    if (fullState) {
+      applyFullState(d);
+      if (reviewGate) {
+        // 进审核门这一刻把等待计时重置，且清掉卡住面板，避免误报
+        lastEventAt = Date.now(); recoveryKey = "";
+      }
+      return;
+    }
+    if (obj.event === "step_update") { applyStepUpdate(d); return; }
+    if (obj.event === "progress") {
+      // progress 只有 message/chapter/total，只更新进度，不碰 status/steps
+      if (d && d.chapter && state) { state.current_chapter = d.chapter; renderStage(); }
+      return;
+    }
+    if (obj.event === "chunk") { buf.push(d.delta); return; }
+    if (obj.event === "warn") { toast(d.message || "提示", false); addIssue(d.message || "提示", d.chapter || (state && state.current_chapter) || null); return; }
+    if (obj.event === "chapter_done") { loadChapters(id); return; }
+  }, () => {
+    $("start").disabled = false; $("cancel").disabled = true;
+  }, { onStatus: setConn });
+  loadChapters(id);
+  loadCards();   // 作品换了，卡片也跟着换（卡片属于作品，不是全局）
+}
+
+// 完整状态：直接替换，并据此重画所有面板
+function applyFullState(d) {
+  if (!d) return;
+  state = d;
+  if (!runStart) { runStart = Date.now(); baseChapters = d.chapters_count || 0; }
+  renderStage(); renderReview(); renderDownload(); renderTiming(); renderRecovery();
+  if (state.status === "done") { buf.flushNow(); $("start").disabled = false; $("cancel").disabled = true; loadHistory(); }
+  if (state.status === "error") { buf.flushNow(); $("start").disabled = false; $("cancel").disabled = true; toast("创作出错：" + (state.error_message || ""), true); }
+}
+
+// 单步更新：只把这一条并进 state.steps，绝不动 status / id / current_chapter
+function applyStepUpdate(d) {
+  if (!d || !d.key) return;
+  if (!state) {
+    // 页面还没拿到快照就先来了单步事件：主动拉一次全量，比猜字段可靠
+    pullWorkflow();
+    return;
+  }
+  state.steps = state.steps || {};
+  const old = state.steps[d.key] || {};
+  state.steps[d.key] = Object.assign({}, old, d);
+  renderStage();
+  // 该步产出了正文/细纲（审核框的内容来源），审核框若正显示这一步就得跟着更新内容
+  if (state.status && state.status.startsWith("awaiting_")) renderReview();
+}
+
+// 兜底：本地 state 丢了或不完整时，从服务端取一次权威全量
+let pulling = false;
+async function pullWorkflow() {
+  if (pulling || !curWfId) return;
+  pulling = true;
+  try {
+    const d = await API.get(`/api/workflows/${curWfId}`);
+    if (d) applyFullState(d);
+  } catch (e) { /* 忽略：SSE 会自动重连并带快照 */ }
+  finally { pulling = false; }
+}
+
+const WF_STATUSES = [
+  ["running", "运行中"], ["done", "已完成"], ["error", "出错"],
+  ["awaiting_background_review", "待确认背景"], ["awaiting_review", "待确认卷规划"],
+  ["awaiting_chapter_review", "待确认细纲"], ["awaiting_body_review", "待确认正文"],
+  ["awaiting_handoff_review", "待卷末交接"], ["pending", "待启动"],
+];
+let wfList = [];
+
+async function loadHistory() {
+  try {
+    const r = await API.get("/api/workflows?light=1");
+    wfList = r.workflows || [];
+    const bar = $("wf-bar");
+    if (bar && !bar.dataset.ready) {
+      bar.innerHTML = filterBar("wf", WF_STATUSES);
+      bar.dataset.ready = "1";
+      setupFilter("wf", renderHistory);
+      $("wf-trash").onclick = () => openTrash("creation", loadHistory);
+    }
+    renderHistory();
+  } catch (e) { $("history").innerHTML = '<div class="empty">加载失败</div>'; }
+}
+
+function renderHistory(q, status) {
+  const el = $("history");
+  if (q === undefined) { q = ""; status = ""; }
+  const list = wfList.filter((w) => {
+    if (status && w.status !== status) return false;
+    if (!q) return true;
+    const t = w.input || {};
+    return (t.title || "").toLowerCase().includes(q)
+        || (t.genre || "").toLowerCase().includes(q)
+        || (w.id || "").toLowerCase().includes(q);
+  });
+  setListCount("wf", list.length, wfList.length);
+  if (!wfList.length) { el.innerHTML = '<div class="empty">还没有创作记录</div>'; return; }
+  if (!list.length) { el.innerHTML = '<div class="empty">没有匹配的项目</div>'; return; }
+  el.innerHTML = list.map((w) => `
+    <div class="item" data-wf="${esc(w.id)}">
+      <div class="grow"><div><b>${esc(w.input.title)}</b></div><div class="meta">${esc(w.input.genre)} · ${w.chapters_count} 章 · ${fmtTime(w.created_at)}</div></div>
+      ${statusBadge(w.status)}
+      <button class="btn small ghost" data-act="rename" data-id="${esc(w.id)}" data-title="${esc(w.input.title)}">改名</button>
+      <button class="btn small danger" data-act="del" data-id="${esc(w.id)}" data-title="${esc(w.input.title)}">删除</button>
+    </div>`).join("");
+  el.querySelectorAll("[data-act]").forEach((b) => {
+    b.onclick = (ev) => { ev.stopPropagation(); wfAction(b.dataset.act, b.dataset.id, b.dataset.title); };
+  });
+  el.querySelectorAll(".item").forEach((it) => it.onclick = () => {
+    state = null; runStart = 0; reviewKey = "";
+    if (buf) buf.clear();
+    openWF(it.dataset.wf);
+  });
+}
+
+async function wfAction(act, id, title) {
+  if (act === "rename") {
+    const name = prompt("新的书名：", title || "");
+    if (!name || !name.trim()) return;
+    try {
+      await API.patch(`/api/workflows/${id}`, { title: name.trim() });
+      toast("已改名"); loadHistory();
+    } catch (e) { toast("改名失败：" + e.message, true); }
+    return;
+  }
+  if (act === "del") {
+    if (!confirm(`把《${title}》移入回收站？可在回收站里还原。`)) return;
+    try {
+      await API.del(`/api/workflows/${id}`);
+      toast("已移入回收站");
+      // 删掉的正好是当前打开的那部，要把右侧面板一起清掉
+      if (state && state.id === id) {
+        if (es) es.close();
+        state = null; renderStage(); renderChapterList([]); renderReview();
+      }
+      loadHistory();
+    } catch (e) { toast("删除失败：" + e.message, true); }
+  }
+}
+
+// ===== 一致性质检提示 =====
+// 质检是「提醒」而不是「拦截」：照写不误，只把问题攒在这里供回看。
+// 只靠 toast 的话两秒就没了，写到几十章根本对不上是哪一章出的问题。
+let issues = [];
+
+function addIssue(msg, chapter) {
+  const text = String(msg || "").trim();
+  if (!text) return;
+  if (issues.some((x) => x.text === text)) return;   // SSE 重连会重复投递
+  issues.push({ text, chapter: chapter || null, at: Date.now() });
+  renderIssues();
+}
+
+function renderIssues() {
+  const wrap = $("issues-wrap");
+  const box = $("issues");
+  if (!wrap || !box) return;
+  wrap.style.display = issues.length ? "" : "none";
+  $("issues-count").textContent = issues.length ? `（${issues.length} 条）` : "";
+  box.innerHTML = issues.map((it) => `
+    <div class="issue">
+      ${it.chapter ? `<span class="badge">第 ${esc(it.chapter)} 章</span>` : ""}
+      <span>${esc(it.text)}</span>
+    </div>`).join("");
+}
+
+function clearIssues() { issues = []; renderIssues(); }
+
+async function loadRefs() {
+  try {
+    const r = await API.get("/api/distill/refs");
+    const sel = $("reference");
+    sel.innerHTML = '<option value="">— 不挂载 —</option>' +
+      r.refs.map((x) => `<option value="${esc(x.path)}">${esc(x.name)}（人物 ${x.stats.characters} · 情节 ${x.stats.events} · 世界观 ${x.stats.world}）</option>`).join("");
+    $("reference-info").textContent = r.refs.length
+      ? `已找到 ${r.refs.length} 份蒸馏产物，可挂载作为创作参考。`
+      : "暂无可用的蒸馏产物，可先到「知识蒸馏」页生产一份。";
+  } catch (e) { $("reference-info").textContent = "蒸馏产物加载失败。"; }
+}
+
+$("start").onclick = startCreate;
+$("cancel").onclick = async () => {
+  if (!state) return;
+  try { await API.del(`/api/workflows/${state.id}/task`); toast("已取消"); } catch (e) { toast("取消失败：" + e.message, true); }
+};
+
+buf = createTextBuffer($("stream"));
+$("issues-clear").onclick = clearIssues;
+$("setup-collapse").onclick = () => setView("running");
+renderIssues();
+setView("setup");
+loadRefs();
+const params = new URLSearchParams(location.search);
+if (params.get("wf")) openWF(params.get("wf"));
+loadHistory();
+setInterval(renderTiming, 1000);
+// 卡住巡检：running 状态下事件会一直来，一旦断了就没人再来触发 renderRecovery，
+// 只能靠定时巡检把面板刷出来。
+setInterval(() => { if (state) renderRecovery(); }, 15000);
+</script>
+</body>
+</html>

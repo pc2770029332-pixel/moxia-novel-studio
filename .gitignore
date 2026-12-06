@@ -59,3 +59,11 @@ android/app/src/main/assets/capacitor.config.json
 android/app/src/main/assets/capacitor.plugins.json
 android/capacitor-cordova-android-plugins/
 # 注意：`build/` 上面已经忽略了，android/app/build/ 也一并覆盖
+
+# ===== NovelForge 运行时数据与密钥（含 API Key，绝不入库）=====
+novelforge/data/
+novelforge/logs/
+
+# NovelForge 的旧扫榜产物与改造前备份（数据/备份不入库）
+novelforge/扫榜/
+novelforge/.backup-*/

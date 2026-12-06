@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>知识蒸馏 · NovelForge</title>
+<link rel="stylesheet" href="/style.css">
+<script>(function(){try{var m=localStorage.getItem("novelforge-theme")||"auto";if(m==="dark"||m==="light")document.documentElement.setAttribute("data-theme",m);}catch(e){}})();</script>
+</head>
+<body>
+<nav class="nav">
+  <span class="brand"><span class="logo">📚</span> NovelForge</span>
+  <a class="link" href="/distill.html">📖 知识蒸馏</a>
+  <a class="link" href="/create.html">✍️ 小说创作</a>
+  <a class="link" href="/market.html">📊 扫榜选题</a>
+  <a class="link" href="/config.html">⚙️ 模型配置</a>
+  <span class="spacer"></span>
+  <button class="btn small ghost" id="theme-toggle" title="切换主题">🖥️</button>
+  <span class="path" data-base-path>输出：&lt;数据目录&gt;/蒸馏/</span>
+</nav>
+
+<div class="container">
+  <div class="page-head">
+    <h1>📖 知识蒸馏</h1>
+    <p>把一本书浓缩成可复用的结构化卡片：给我一本书（上传 txt/md 或粘贴文本），自动抽取人物、情节、世界观，产出「世界观设定 / 人物卡 / 情节脉络 / 蒸馏总览」四份文档。</p>
+  </div>
+
+  <div class="grid cols-2">
+    <div class="card">
+      <h2>新建蒸馏</h2>
+      <label>书名（用于归档目录名）</label>
+      <input id="title" placeholder="例如：三体" value="">
+      <label>蒸馏深度</label>
+      <div class="row">
+        <select id="depth">
+          <option value="low">low · 快（仅抽取+模板汇总）</option>
+          <option value="medium" selected>medium · 均衡（抽取+合并+总览润色）</option>
+          <option value="high">high · 精（高频合并+每类独立成稿）</option>
+        </select>
+      </div>
+      <label>上传书籍文件（.txt / .md）</label>
+      <input id="file" type="file" accept=".txt,.md,.text">
+      <div class="hint">或直接在下方粘贴正文（两种方式二选一，粘贴优先）。</div>
+      <label>书籍正文</label>
+      <textarea id="text" style="min-height:300px" placeholder="把整本书或其中若干章节粘贴到这里…"></textarea>
+      <div class="row" style="margin-top:12px">
+        <button class="btn primary" id="start">🚀 开始蒸馏</button>
+        <button class="btn danger" id="cancel" disabled>取消</button>
+        <button class="btn" id="clear">清空</button>
+      </div>
+      <div id="est" class="hint"></div>
+    </div>
+
+    <div class="card">
+      <h2>蒸馏进度</h2>
+      <div id="progress-wrap">
+        <div class="empty">尚未开始</div>
+      </div>
+      <h3>实时日志</h3>
+      <div id="log" class="stream">—</div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h2>蒸馏产物</h2>
+    <div id="files"><div class="empty">完成后这里会列出四份结构化文档，可预览与下载。</div></div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h2>蒸馏历史</h2>
+    <div id="dh-bar"></div>
+    <div id="history" class="list"><div class="empty">加载中…</div></div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+<script>
+let es = null;
+let currentJob = null;
+// 注意：$ 由 app.js 统一提供，此处不可重复声明（否则整段脚本 SyntaxError）
+
+function log(msg) {
+  const el = $("log");
+  if (el.textContent === "—") el.textContent = "";
+  el.textContent += msg + "\n";
+  el.scrollTop = el.scrollHeight;
+}
+
+function renderProgress(d) {
+  const pct = d.total_chunks ? Math.round((d.processed_chunks / d.total_chunks) * 100) : 0;
+  const stats = d.stats || {};
+  $("progress-wrap").innerHTML = `
+    <div class="kv" style="margin-bottom:8px">
+      <span class="pill">书名：${esc(d.title)}</span>
+      <span class="pill">深度：${esc(d.depth)}</span>
+      <span class="pill">阶段：${esc(d.current_phase || "")}</span>
+      ${statusBadge(d.status)}
+    </div>
+    <div class="progress-bar"><i style="width:${pct}%"></i></div>
+    <div class="kv">
+      <span>已处理 ${d.processed_chunks || 0}/${d.total_chunks || 0} 块</span>
+      ${stats.characters != null ? `<span class="pill">人物 ${stats.characters}</span><span class="pill">情节 ${stats.events}</span><span class="pill">世界观 ${stats.world}</span>` : ""}
+    </div>
+    ${d.error_message ? `<div class="kv"><span class="pill" style="color:#dc2626">${esc(d.error_message)}</span></div>` : ""}`;
+}
+
+// 预览改为渲染后的 Markdown + 「查看全文」，不再是截断在 2000 字的原始 <pre>
+function renderFiles(jobId) {
+  API.get(`/api/distill/${jobId}/files`).then((r) => {
+    if (!r.files.length) { $("files").innerHTML = '<div class="empty">暂无可预览文件</div>'; return; }
+    $("files").innerHTML = r.files.map((f) => `
+      <div class="filecard">
+        <div class="fc-head"><b>${esc(f.name)}</b><span class="meta">${f.size} 字节</span>
+          <span class="grow"></span>
+          <button class="btn sm" data-full="${esc(f.name)}">全文</button>
+          <a class="btn sm" href="/api/distill/${jobId}/download?name=${encodeURIComponent(f.name)}">⬇ 下载</a></div>
+        <div class="fc-body md-body">${mdRender(f.preview)}</div>
+      </div>`).join("");
+    $("files").querySelectorAll("[data-full]").forEach((b) => {
+      b.onclick = async () => {
+        try {
+          const r2 = await API.get(`/api/distill/${jobId}/files`);
+          const hit = r2.files.find((x) => x.name === b.dataset.full);
+          const card = b.closest(".filecard").querySelector(".fc-body");
+          const showing = b.dataset.open === "1";
+          if (showing) { card.innerHTML = mdRender(hit.preview); b.textContent = "全文"; b.dataset.open = "0"; }
+          else {
+            const txt = await (await fetch(`/api/distill/${jobId}/download?name=${encodeURIComponent(hit.name)}`)).text();
+            card.innerHTML = mdRender(txt); b.textContent = "收起"; b.dataset.open = "1";
+          }
+        } catch (e) { toast("读取全文失败：" + e.message, true); }
+      };
+    });
+  }).catch(() => {});
+}
+
+// 订阅某个任务的进度流。新建和「重跑」共用同一条路径。
+function openStreamJob(jobId) {
+  if (es) es.close();
+  $("start").disabled = true; $("cancel").disabled = false;
+  es = openStream(`/api/distill/${jobId}/stream`, (obj) => {
+    const d = obj.data;
+    if (obj.event === "progress") log(`▪ ${d.message || d.phase}`);
+    else if (obj.event === "warn") log("⚠ " + d.message);
+    else if (obj.event === "start" || obj.event === "snapshot" || obj.event === "done" || obj.event === "error") {
+      renderProgress(d);
+      if (obj.event === "done") {
+        log("✅ 蒸馏完成"); renderFiles(jobId); loadHistory();
+        $("start").disabled = false; $("cancel").disabled = true;
+      }
+      if (obj.event === "error") {
+        log("❌ " + (d.error_message || d.message || "失败"));
+        $("start").disabled = false; $("cancel").disabled = true;
+      }
+    }
+  }, () => { $("start").disabled = false; $("cancel").disabled = true; });
+}
+
+async function startDistill() {
+  if (es) es.close();
+  const title = $("title").value.trim();
+  let text = $("text").value.trim();
+  const file = $("file").files[0];
+  if (!text && file) {
+    log("读取上传文件…");
+    text = await file.text();
+    $("text").value = text;
+  }
+  if (!text) { toast("请上传文件或粘贴正文", true); return; }
+  const depth = $("depth").value;
+  $("start").disabled = true; $("cancel").disabled = false;
+  $("log").textContent = "";
+  log(`提交蒸馏：${title || "未命名"} / ${depth} / ${text.length} 字`);
+  log(`抽取阶段并发 ${depth === "low" ? "6" : "6"} 路，进度按原文顺序保序归并`);
+  try {
+    const r = await API.post("/api/distill/start", { title, text, depth });
+    currentJob = r.job_id;
+    log("已创建任务：" + r.job_id);
+    openStreamJob(r.job_id);
+  } catch (e) {
+    log("❌ " + e.message);
+    $("start").disabled = false; $("cancel").disabled = true;
+  }
+}
+
+const DH_STATUSES = [["running", "运行中"], ["done", "已完成"], ["error", "出错"], ["interrupted", "已中断"], ["pending", "待启动"]];
+let dhJobs = [];
+
+async function loadHistory() {
+  try {
+    const r = await API.get("/api/distill/jobs");
+    dhJobs = r.jobs || [];
+    const bar = $("dh-bar");
+    if (!bar.dataset.ready) {
+      bar.innerHTML = filterBar("dh", DH_STATUSES);
+      bar.dataset.ready = "1";
+      setupFilter("dh", renderHistory);
+      $("dh-trash").onclick = () => openTrash("distill", loadHistory);
+    }
+    renderHistory();
+  } catch (e) { $("history").innerHTML = '<div class="empty">加载失败</div>'; }
+}
+
+function renderHistory(q, status) {
+  const el = $("history");
+  if (q === undefined) { q = ""; status = ""; }
+  const list = dhJobs.filter((j) => {
+    if (status && j.status !== status) return false;
+    if (!q) return true;
+    return (j.title || "").toLowerCase().includes(q) || (j.id || "").toLowerCase().includes(q);
+  });
+  setListCount("dh", list.length, dhJobs.length);
+  if (!dhJobs.length) { el.innerHTML = '<div class="empty">还没有蒸馏记录</div>'; return; }
+  if (!list.length) { el.innerHTML = '<div class="empty">没有匹配的任务</div>'; return; }
+  el.innerHTML = list.map((j) => `
+    <div class="item" data-job="${esc(j.id)}">
+      <div class="grow"><div><b>${esc(j.title)}</b></div><div class="meta">${esc(j.depth)} · ${j.total_chunks} 块 · ${fmtTime(j.created_at)}</div></div>
+      ${statusBadge(j.status)}
+      <button class="btn small ghost" data-act="open" data-id="${esc(j.id)}">查看</button>
+      ${j.status === "interrupted" || j.status === "error"
+        ? `<button class="btn small" data-act="rerun" data-id="${esc(j.id)}">重跑</button>` : ""}
+      <button class="btn small ghost" data-act="rename" data-id="${esc(j.id)}" data-title="${esc(j.title)}">改名</button>
+      <button class="btn small danger" data-act="del" data-id="${esc(j.id)}" data-title="${esc(j.title)}">删除</button>
+    </div>`).join("");
+  el.querySelectorAll("[data-act]").forEach((b) => {
+    b.onclick = (ev) => { ev.stopPropagation(); historyAction(b.dataset.act, b.dataset.id, b.dataset.title); };
+  });
+}
+
+async function historyAction(act, id, title) {
+  if (act === "open") return openJob(id);
+  if (act === "rename") {
+    const name = prompt("新的书名：", title || "");
+    if (!name || !name.trim()) return;
+    try { await API.patch(`/api/distill/${id}`, { title: name.trim() }); toast("已改名"); loadHistory(); }
+    catch (e) { toast("改名失败：" + e.message, true); }
+    return;
+  }
+  if (act === "rerun") {
+    try {
+      const r = await API.post(`/api/distill/${id}/rerun`);
+      toast("已重新开始蒸馏（" + r.chars + " 字）");
+      currentJob = id;
+      $("start").disabled = true; $("cancel").disabled = false;
+      openStreamJob(id);
+      loadHistory();
+    } catch (e) { toast("重跑失败：" + e.message, true); }
+    return;
+  }
+  if (act === "del") {
+    if (!confirm(`把《${title}》移入回收站？可在回收站里还原。`)) return;
+    try { await API.del(`/api/distill/${id}`); toast("已移入回收站"); loadHistory(); }
+    catch (e) { toast("删除失败：" + e.message, true); }
+  }
+}
+
+async function openJob(jobId) {
+  if (es) es.close();
+  try {
+    const j = await API.get(`/api/distill/${jobId}`);
+    renderProgress(j);
+    renderFiles(jobId);
+    log("已打开历史蒸馏：" + j.title);
+  } catch (e) { toast("打开失败：" + e.message, true); }
+}
+
+$("start").onclick = startDistill;
+$("cancel").onclick = async () => {
+  if (!currentJob) return;
+  try { await API.del(`/api/distill/${currentJob}/task`); log("已取消蒸馏"); toast("已取消"); }
+  catch (e) { toast("取消失败：" + e.message, true); }
+  $("start").disabled = false; $("cancel").disabled = true;
+};
+$("clear").onclick = () => { $("text").value = ""; $("title").value = ""; $("file").value = ""; };
+$("text").addEventListener("input", () => {
+  const n = $("text").value.length;
+  $("est").textContent = n ? `约 ${n} 字，预计分块 ${Math.max(1, Math.ceil(n / 6000))} 次（每次一次模型调用）` : "";
+});
+
+const params = new URLSearchParams(location.search);
+if (params.get("job")) openJob(params.get("job"));
+loadHistory();
+</script>
+</body>
+</html>

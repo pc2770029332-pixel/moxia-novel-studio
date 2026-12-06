@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>书房 · NovelForge</title>
+<link rel="stylesheet" href="/style.css">
+<script>(function(){try{var m=localStorage.getItem("novelforge-theme")||"auto";if(m==="dark"||m==="light")document.documentElement.setAttribute("data-theme",m);}catch(e){}})();</script>
+<style>
+  .shelf-layout { display: grid; grid-template-columns: 260px 220px 1fr; gap: 14px; align-items: start; }
+  @media (max-width: 1100px) { .shelf-layout { grid-template-columns: 1fr; } }
+  .shelf-book { padding: 8px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; }
+  .shelf-book:hover { background: rgba(127,127,127,.10); }
+  .shelf-book--on { border-color: #3b82f6; background: rgba(59,130,246,.10); }
+  .shelf-title { font-weight: 600; font-size: 14px; }
+  .shelf-meta { font-size: 12px; opacity: .65; margin-top: 2px; }
+  .reader-body { line-height: 1.9; font-size: 16px; white-space: pre-wrap; max-height: 72vh; overflow-y: auto; }
+  .reader-body p { margin: 0 0 .9em; }
+</style>
+</head>
+<body>
+<nav class="nav">
+  <span class="brand"><span class="logo">📚</span> NovelForge</span>
+  <a class="link" href="/distill.html">📖 知识蒸馏</a>
+  <a class="link" href="/create.html">✍️ 小说创作</a>
+  <a class="link" href="/market.html">📊 扫榜选题</a>
+  <a class="link" href="/read.html">📚 书房</a>
+  <a class="link" href="/config.html">⚙️ 模型配置</a>
+  <span class="spacer"></span>
+  <button class="btn small ghost" id="theme-toggle" title="切换主题">🖥️</button>
+  <span class="path" data-base-path>只读阅读，不改任何文件</span>
+</nav>
+
+<div class="container">
+  <div class="page-head">
+    <h1>📚 书房</h1>
+    <p>只读模式：按作品翻章节。这里不会修改正文——要改稿请回「小说创作」。</p>
+  </div>
+
+  <div class="shelf-layout">
+    <div class="card">
+      <div class="card-head"><span>书架</span><span class="shelf-meta" id="shelf-count"></span></div>
+      <div class="list" id="shelf"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><span>目录</span><span class="shelf-meta" id="toc-count"></span></div>
+      <div class="chapter-list" id="toc"><div class="empty">先选一本书</div></div>
+    </div>
+
+    <div class="card">
+      <div class="reader-head">
+        <span class="chapter-title" id="reader-title">未选择章节</span>
+        <span class="chapter-meta" id="reader-meta"></span>
+      </div>
+      <div class="reader-body" id="reader-body"><div class="empty">从左侧选一本书，再点一章开始读。</div></div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn small ghost" id="prev-ch">← 上一章</button>
+        <button class="btn small ghost" id="next-ch">下一章 →</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+<script>
+const shelf = { books: [], wf: "", chapters: [], no: 0 };
+
+function wordsText(n) { return n ? `${n} 字` : ""; }
+
+async function loadShelf() {
+  try {
+    const data = await API.get("/api/workflows?light=1");
+    const rows = data && data.workflows ? data.workflows : (Array.isArray(data) ? data : []);
+    shelf.books = rows.filter((r) => r && r.id);
+    renderShelf();
+  } catch (e) { $("shelf").innerHTML = `<div class="empty">书架加载失败：${esc(e.message)}</div>`; }
+}
+
+function renderShelf() {
+  const box = $("shelf");
+  $("shelf-count").textContent = shelf.books.length ? `${shelf.books.length} 本` : "";
+  if (!shelf.books.length) { box.innerHTML = `<div class="empty">还没有作品</div>`; return; }
+  box.innerHTML = shelf.books.map((b) => {
+    const on = b.id === shelf.wf ? " shelf-book--on" : "";
+    const meta = [b.input && b.input.genre, `第 ${b.current_chapter ?? 0} 章`].filter(Boolean).join(" · ");
+    return `<div class="shelf-book${on}" data-wf="${esc(b.id)}">
+      <div class="shelf-title">${esc((b.input && b.input.title) || b.id)}</div>
+      <div class="shelf-meta">${esc(meta)}</div></div>`;
+  }).join("");
+  box.querySelectorAll(".shelf-book").forEach((el) => {
+    el.onclick = () => openBook(el.getAttribute("data-wf"));
+  });
+}
+
+async function openBook(wf) {
+  shelf.wf = wf;
+  renderShelf();
+  $("toc").innerHTML = `<div class="empty">目录加载中…</div>`;
+  try {
+    const cdata = await API.get(`/api/workflows/${encodeURIComponent(wf)}/chapters?light=1`);
+    const rows = cdata && cdata.chapters ? cdata.chapters : (Array.isArray(cdata) ? cdata : []);
+    shelf.chapters = rows.filter((r) => r && (r.has_polished || r.has_draft));
+    $("toc-count").textContent = shelf.chapters.length ? `${shelf.chapters.length} 章` : "";
+    if (!shelf.chapters.length) { $("toc").innerHTML = `<div class="empty">这本书还没有正文</div>`; return; }
+    $("toc").innerHTML = shelf.chapters.map((c) => `
+      <div class="chapter-item" data-no="${c.no}">
+        <span class="chapter-no">${c.no}</span>
+        <span class="chapter-title">${esc(c.title || "（无标题）")}</span>
+        <span class="chapter-meta">${wordsText(c.words)}</span>
+      </div>`).join("");
+    $("toc").querySelectorAll(".chapter-item").forEach((el) => {
+      el.onclick = () => openChapter(Number(el.getAttribute("data-no")));
+    });
+    openChapter(shelf.chapters[shelf.chapters.length - 1].no);
+  } catch (e) { $("toc").innerHTML = `<div class="empty">目录加载失败：${esc(e.message)}</div>`; }
+}
+
+async function openChapter(no) {
+  if (!shelf.wf || !no) return;
+  shelf.no = no;
+  $("toc").querySelectorAll(".chapter-item").forEach((el) => {
+    el.classList.toggle("active", Number(el.getAttribute("data-no")) === no);
+  });
+  try {
+    const c = await API.get(`/api/workflows/${encodeURIComponent(shelf.wf)}/chapters/${no}`);
+    const text = (c.polished || c.draft || c.body || "").trim();
+    const name = c.title || `第 ${no} 章`;
+    $("reader-title").textContent = name;
+    $("reader-meta").textContent = `${text.length} 字${c.polished ? " · 已润色" : " · 草稿"}`;
+    $("reader-body").innerHTML = text
+      ? text.split(/\n{2,}/).map((p) => `<p>${esc(p)}</p>`).join("")
+      : `<div class="empty">这一章还没有正文</div>`;
+    $("reader-body").scrollTop = 0;
+  } catch (e) { $("reader-body").innerHTML = `<div class="empty">读取失败：${esc(e.message)}</div>`; }
+}
+
+function step(delta) {
+  const idx = shelf.chapters.findIndex((c) => c.no === shelf.no);
+  if (idx < 0) return;
+  const next = shelf.chapters[idx + delta];
+  if (next) openChapter(next.no);
+}
+
+$("prev-ch").onclick = () => step(-1);
+$("next-ch").onclick = () => step(1);
+document.addEventListener("keydown", (e) => {
+  if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName || "")) return;
+  if (e.key === "ArrowLeft") step(-1);
+  if (e.key === "ArrowRight") step(1);
+});
+
+loadShelf();
+</script>
+</body>
+</html>

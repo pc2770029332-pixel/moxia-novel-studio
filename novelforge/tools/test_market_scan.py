@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""A6 扫榜的单测（离线 HTML，不真调网）。"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+_spec = importlib.util.spec_from_file_location("market_scan", Path(__file__).parent / "market_scan.py")
+ms = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ms)
+
+PASS = 0
+
+
+def ok(cond: bool, name: str) -> None:
+    global PASS
+    if not cond:
+        raise AssertionError(name)
+    PASS += 1
+    print(f"  ✅ {name}")
+
+
+HTML = """
+<div class="muye-rank-book-list">
+<div class="rank-book-item"><div class="book-item-index"><h1>01</h1></div>
+<div class="book-cover"><img alt="封面"/></div>
+<div class="book-item-text"><div class="title"><a href="/page/111" class="font-x">\ue4c2诡异物语</a></div>
+<div class="author"><a href="/author-page/1"><span class="font-x">\ue3e9某作者</span></a></div></div>
+<div class="book-item-footer"><span class="book-item-footer-status">连载中</span>
+<span class="book-item-count">在读：<!-- -->68.6万</span>
+<span class="book-item-footer-time">2026-11-29</span></div></div>
+<div class="rank-book-item"><div class="book-item-index"><h1>02</h1></div>
+<div class="book-item-text"><div class="title"><a href="/page/222" class="font-x">正常名字</a></div>
+<div class="book-item-footer"><span class="book-item-footer-status">已完结</span>
+<span class="book-item-count">在读：<!-- -->12.3万</span></div></div></div>
+</div>
+"""
+
+
+def main() -> None:
+    print("== A6 扫榜 ==")
+    books = ms.parse_fanqie_rank(HTML, "都市脑洞")
+    ok(len(books) == 2, f"两本书都解析出来（实际 {len(books)}）")
+    b1 = next(b for b in books if b["id"] == "/page/111")
+    ok(b1["reading_wan"] == 68.6 and b1["status"] == "连载中" and b1["last_update"] == "2026-11-29", "在读/状态/更新时间")
+    ok("诡异物语" in b1["name_raw"] and "⟦e4c2⟧" in b1["name_raw"], "PUA 书名占位（明文保留）")
+    b2 = next(b for b in books if b["id"] == "/page/222")
+    ok(b2["status"] == "已完结" and "⟦" not in b2["name_raw"], "无混淆书名原样")
+    # 多榜重合
+    b2["categories"].append("都市日常")
+    agg = ms.aggregate(books)
+    ok(agg["total_books"] == 2 and "/page/222" in agg["multi_rank_books"], "多榜重合识别")
+    ok(agg["distribution"][0]["category"] in ("都市脑洞", "都市日常"), "题材分布排序")
+    # 渲染不炸
+    md = ms.render(agg, ["测试注记"])
+    ok("题材分布" in md and "多榜重合" in md, "报告渲染")
+    # 起点 HTML 离线解析
+    qh = '<h2><a href="//a.qidian.com">书名甲</a></h2><h2><a href="#">书名乙</a></h2>'
+    rows = ms.parse_qidian_html(qh)
+    ok(len(rows) == 2 and rows[0]["name_raw"] == "书名甲", "起点离线解析")
+    print(f"\n结果：{PASS}/{PASS} 项通过")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NovelForge · 小说工作台</title>
+<link rel="stylesheet" href="/style.css">
+<script>(function(){try{var m=localStorage.getItem("novelforge-theme")||"auto";if(m==="dark"||m==="light")document.documentElement.setAttribute("data-theme",m);}catch(e){}})();</script>
+</head>
+<body>
+<nav class="nav">
+  <span class="brand"><span class="logo">📚</span> NovelForge</span>
+  <a class="link" href="/distill.html">📖 知识蒸馏</a>
+  <a class="link" href="/create.html">✍️ 小说创作</a>
+  <a class="link" href="/market.html">📊 扫榜选题</a>
+  <a class="link" href="/config.html">⚙️ 模型配置</a>
+  <a class="link" href="/prompts.html">📝 提示词</a>
+  <span class="spacer"></span>
+  <button class="btn small ghost" id="theme-toggle" title="切换主题">🖥️</button>
+  <span class="path" data-base-path>存储：&lt;数据目录&gt;</span>
+</nav>
+
+<div class="container">
+  <div class="page-head">
+    <h1>小说创作工作台</h1>
+    <p>给我一本书，蒸馏成可复用素材；或用多角色流水线写一部长篇。所有产物保存在桌面 <code>novelforge</code> 目录。</p>
+  </div>
+
+  <div class="grid cols-2" style="margin-bottom:16px">
+    <div class="card" style="cursor:pointer" onclick="location.href='/distill.html'">
+      <h2>📖 知识蒸馏</h2>
+      <p class="hint">上传一本书（txt/md）或粘贴文本 → 逐块抽取人物 / 情节 / 世界观 → 产出结构化卡片，存入 <code>蒸馏/</code>。</p>
+    </div>
+    <div class="card" style="cursor:pointer" onclick="location.href='/create.html'">
+      <h2>✍️ 小说创作</h2>
+      <p class="hint">背景 → 卷规划 → 细纲 → 主笔 → 润色 → 归档，每个角色独立模型（沿用 NovelFlow 流水线），存入 <code>小说创作/</code>。</p>
+    </div>
+    <div class="card" style="cursor:pointer" onclick="location.href='/market.html'">
+      <h2>📊 扫榜选题</h2>
+      <p class="hint">抓番茄榜单，看「哪个题材在读量高」「新人还有没有位置」：阅读榜 + 新书榜各取头部，聚合成题材热度表，存入 <code>扫榜/</code>。</p>
+    </div>
+    <div class="card" style="cursor:pointer" onclick="location.href='/config.html'">
+      <h2>⚙️ 模型配置</h2>
+      <p class="hint">为每个创作角色与蒸馏角色单独填写 API Key / 端点 / 模型，支持备用端点与连接测试。</p>
+    </div>
+  </div>
+
+  <div class="grid cols-2">
+    <div class="card">
+      <h2>蒸馏历史</h2>
+      <div id="distill-list" class="list"><div class="empty">加载中…</div></div>
+    </div>
+    <div class="card">
+      <h2>创作历史</h2>
+      <div id="wf-list" class="list"><div class="empty">加载中…</div></div>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+<script>
+async function loadHome() {
+  try {
+    const dj = await API.get("/api/distill/jobs");
+    const dl = document.getElementById("distill-list");
+    if (!dj.jobs.length) dl.innerHTML = '<div class="empty">还没有蒸馏记录</div>';
+    else dl.innerHTML = dj.jobs.slice(0, 6).map(j => `
+      <div class="item" onclick="location.href='/distill.html?job=${encodeURIComponent(j.id)}'">
+        <div class="grow"><div><b>${esc(j.title)}</b></div><div class="meta">${esc(j.depth)} · ${j.total_chunks} 块 · ${fmtTime(j.created_at)}</div></div>
+        ${statusBadge(j.status)}
+      </div>`).join("");
+  } catch (e) { document.getElementById("distill-list").innerHTML = '<div class="empty">加载失败</div>'; }
+
+  try {
+    const wj = await API.get("/api/workflows");
+    const wl = document.getElementById("wf-list");
+    if (!wj.workflows.length) wl.innerHTML = '<div class="empty">还没有创作记录</div>';
+    else wl.innerHTML = wj.workflows.slice(0, 6).map(w => `
+      <div class="item" onclick="location.href='/create.html?wf=${encodeURIComponent(w.id)}'">
+        <div class="grow"><div><b>${esc(w.input.title)}</b></div><div class="meta">${w.input.genre} · ${w.chapters_count} 章 · ${fmtTime(w.created_at)}</div></div>
+        ${statusBadge(w.status)}
+      </div>`).join("");
+  } catch (e) { document.getElementById("wf-list").innerHTML = '<div class="empty">加载失败</div>'; }
+}
+loadHome();
+</script>
+</body>
+</html>
