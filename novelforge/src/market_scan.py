@@ -42,10 +42,23 @@ from .market_score import score_books, trope_stats
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36")
 FANQIE_RANK_URL = "https://fanqienovel.com/rank/"
+FANQIE_API_URL = "https://fanqienovel.com/api/rank/category/list"
 TIMEOUT = 20.0
 # 一个分类最多留多少本（阅读榜 10 + 新书榜 10，去重后正好 20）
 PER_TAB_LIMIT = 20
 CONCURRENCY = 4
+
+# ★ 翻页接口的参数，是从番茄页面自己的 JS（muye_*.js 里的 `ie` 函数）里抄出来的，
+#   不是我猜的。2026-12-06 之前一直以为「翻页要过字节签名、拿不到」——那个结论是错的，
+#   错在我把参数名写成了 `rank_type`，还漏了 `app_id` 和 `rank_version`。
+#   正确参数：app_id=2503 / rank_list_type=3 / rankMold（1=新书榜 2=阅读榜）
+#            + 页面内嵌的 rank_version（每份榜单快照一个，不带就返回空列表）
+#   实测 offset 0/10/…/90 十页全有数据，每榜 total_num=100，去重后正好 100 本。
+API_APP_ID = 2503
+API_RANK_LIST_TYPE = 3
+PAGE_SIZE = 10
+MAX_PAGES = 10          # 每榜上限 10 页 = 100 本（番茄自己写的 total_num）
+DEFAULT_DEPTH = 3       # 默认每榜翻 3 页 = 30 本/榜、60 本/分类，约 1 分钟
 
 # 番茄的 URL 口径是 {性别}_{榜类型}_{分类}
 GENDERS: dict[int, str] = {1: "男频", 0: "女频"}
@@ -242,6 +255,62 @@ def merge_books(html_books: list[dict], state_books: list[dict]) -> list[dict]:
     return list(by_id.values())
 
 
+def books_from_api(rows: list[dict], category: str, rank_label: str) -> list[dict]:
+    """把翻页接口返回的书目行转成内部结构。
+
+    ★ 跟 SSR 那份比，接口多给两样关键东西：
+      1. `read_count` = **真实在读数**（单位就是「个」，1623360 → 162.3 万）。
+         SSR 内嵌 JSON 的 `readCount` 恒为 0，所以老路径得靠 HTML 正则抓「在读」。
+      2. `lastChapterTitle`（最新章标题），拆书时能看出作者在写什么。
+      另外书名/简介在接口里**同样是 PUA 乱码**，照样要过 `_clean()` 解码。
+    """
+    out: list[dict] = []
+    for row in rows:
+        bid = str(row.get("bookId") or "").strip()
+        if not bid:
+            continue
+        words = _to_float(row.get("wordNumber"))
+        reads = _to_float(row.get("read_count"))
+        out.append({
+            "id": f"/page/{bid}",
+            "name_raw": _clean(row.get("bookName")),
+            "categories": [category],
+            "ranks": [rank_label],
+            "word_wan": round(words / 10000, 1) if words else None,
+            "reading_wan": round(reads / 10000, 1) if reads else None,
+            "status": "已完结" if str(row.get("creationStatus")) == "0" else "连载中",
+            "last_update": _ts_date(row.get("lastChapterUpdateTime")),
+            "abstract": _clean(row.get("abstract"))[:160],
+            "last_chapter": _clean(row.get("lastChapterTitle")),
+            "pos": row.get("currentPos"),
+        })
+    return out
+
+
+async def fetch_rank_page(client, gender: int, cid: str, rank_type: str,
+                          offset: int, rank_version: str,
+                          category: str, rank_label: str) -> list[dict]:
+    """取榜单的一页（10 本）。参数见文件头 `API_APP_ID` 那段注释。"""
+    resp = await client.get(FANQIE_API_URL, params={
+        "app_id": API_APP_ID,
+        "rank_list_type": API_RANK_LIST_TYPE,
+        # rankMold 跟 URL 里的榜类型是同一套编号：1=新书榜、2=阅读榜
+        "rankMold": int(rank_type),
+        "offset": offset,
+        "limit": PAGE_SIZE,
+        "category_id": cid,
+        "gender": gender,
+        "rank_version": rank_version,
+    })
+    if resp.status_code != 200:
+        raise RuntimeError(f"HTTP {resp.status_code}")
+    payload = resp.json()
+    if payload.get("code") not in (0, None):
+        raise RuntimeError(f"接口返回 code={payload.get('code')} {payload.get('message')}")
+    data = payload.get("data") or {}
+    return books_from_api(data.get("book_list") or [], category, rank_label)
+
+
 def parse_qidian_html(html: str) -> list[dict]:
     """离线解析浏览器另存的起点榜单页（模块化留口，实际字段以存档为准）。"""
     rows = re.findall(r'<h2[^>]*><a[^>]*>([^<]+)</a>', html)
@@ -433,15 +502,40 @@ def _cat_key(book: dict) -> tuple:
     return (book.get("gender"), cats[0])
 
 
-def diff_books(prev: list[dict], cur: list[dict], prev_id: str = "") -> dict:
+def _pos_limit(meta: dict | None) -> int:
+    """这次扫描覆盖到每个榜的第几名（depth 页 × 10 本）。老快照没记 depth 就按 1 页算。"""
+    depth = int((meta or {}).get("depth") or 1)
+    return max(1, depth) * PAGE_SIZE
+
+
+def diff_books(prev: list[dict], cur: list[dict], prev_id: str = "",
+               prev_meta: dict | None = None, cur_meta: dict | None = None) -> dict:
     """跟上一次快照比：谁新上榜、谁掉榜、各题材在读均值涨跌多少。
 
     ⚠️ 两次扫描的分类集合可能不一样（比如这次只扫了男频），
        所以只比「两次都有的分类」，新出现的分类单独列在 `new_categories`。
+
+    ★ 两次扫的深度也可能不一样（这次扫到每榜第 100 名、上次只扫到第 10 名）。
+      这时候多出来的 90 名当然「上次没有」，全算成新上榜就是假的 ——
+      2026-12-06 实测：7211 本里报了 6472 本「新上榜」，纯属样本量变化。
+      所以先按「两次都覆盖到的名次」（`min(两次 limit)`）截一遍，再比。
+      `pos` 是榜内位次；没有 `pos` 的老数据没法判断，保留不截（不悄悄丢数据）。
     """
     if not prev:
         return {"prev_id": "", "categories": [], "ambiguous": [], "new_books": [], "gone_books": [],
-                "new_categories": [], "comparable": False}
+                "new_categories": [], "comparable": False, "pos_limit": 0,
+                "prev_limit": 0, "cur_limit": 0}
+
+    prev_limit = _pos_limit(prev_meta)
+    cur_limit = _pos_limit(cur_meta)
+    limit = min(prev_limit, cur_limit)
+
+    def within(rows: list[dict]) -> list[dict]:
+        return [b for b in rows
+                if not isinstance(b.get("pos"), int) or b["pos"] <= limit]
+
+    prev = within(prev)
+    cur = within(cur)
 
     prev_by = {b["id"]: b for b in prev}
     cur_by = {b["id"]: b for b in cur}
@@ -451,16 +545,6 @@ def diff_books(prev: list[dict], cur: list[dict], prev_id: str = "") -> dict:
         gender = book.get("gender")
         prefix = GENDERS.get(gender, "") if gender is not None else ""
         return f"{prefix}·{cats[0]}" if prefix else cats[0]
-
-    new_books = [
-        {"id": b["id"], "name": b.get("name_raw") or b["id"], "category": label(b),
-         "rank": "、".join(b.get("ranks") or []), "reading_wan": b.get("reading_wan")}
-        for b in cur if b["id"] not in prev_by
-    ]
-    gone_books = [
-        {"id": b["id"], "name": b.get("name_raw") or b["id"], "category": label(b)}
-        for b in prev if b["id"] not in cur_by
-    ]
 
     def avg_by_cat(rows: list[dict]) -> dict[tuple, float]:
         buckets: dict[tuple, list[float]] = defaultdict(list)
@@ -496,6 +580,7 @@ def diff_books(prev: list[dict], cur: list[dict], prev_id: str = "") -> dict:
 
     categories = []
     skipped: list[str] = []
+    matched_cur: set[tuple] = set()
     for key in cur_avg:
         pk = match(key, prev_avg)
         gender, cat = key
@@ -504,6 +589,7 @@ def diff_books(prev: list[dict], cur: list[dict], prev_id: str = "") -> dict:
         if len(claims[pk]) > 1:
             skipped.append(f"{GENDERS.get(gender, '')}·{cat}" if gender is not None else cat)
             continue
+        matched_cur.add(key)
         categories.append({
             "category": f"{GENDERS.get(gender, '')}·{cat}" if gender is not None else cat,
             "name": cat,
@@ -514,6 +600,29 @@ def diff_books(prev: list[dict], cur: list[dict], prev_id: str = "") -> dict:
         })
     categories.sort(key=lambda x: -abs(x["delta_avg"]))
 
+    # 「新上榜/掉榜」只在**两次都扫过的分类**里算。
+    # 否则上次只扫男频、这次扫了男女频，女频的书会被全算成「新上榜」
+    # （2026-12-06 实测：378 条里有 300 多条是这么来的）。
+    # 注意过滤必须作用在**原始书**上 —— 输出条目里没有 gender/categories，拿它判会全判成不可比。
+    comparable_keys = {(c["gender"], c["name"]) for c in categories}
+
+    def comparable(book: dict) -> bool:
+        gender = book.get("gender")
+        cat = (book.get("categories") or [""])[0]
+        if gender is None:  # 老快照没记频道：同名分类唯一时才算可比
+            return sum(1 for k in comparable_keys if k[1] == cat) == 1
+        return (gender, cat) in comparable_keys
+
+    new_books = [
+        {"id": b["id"], "name": b.get("name_raw") or b["id"], "category": label(b),
+         "rank": "、".join(b.get("ranks") or []), "reading_wan": b.get("reading_wan")}
+        for b in cur if b["id"] not in prev_by and comparable(b)
+    ]
+    gone_books = [
+        {"id": b["id"], "name": b.get("name_raw") or b["id"], "category": label(b)}
+        for b in prev if b["id"] not in cur_by and comparable(b)
+    ]
+
     new_categories = [
         {"category": f"{GENDERS.get(g, '')}·{c}" if g is not None else c, "name": c}
         for (g, c) in cur_avg if match((g, c), prev_avg) is None
@@ -522,6 +631,9 @@ def diff_books(prev: list[dict], cur: list[dict], prev_id: str = "") -> dict:
     return {
         "prev_id": prev_id,
         "comparable": True,
+        "pos_limit": limit,
+        "prev_limit": prev_limit,
+        "cur_limit": cur_limit,
         "categories": categories,
         "ambiguous": skipped,
         "new_books": new_books,
@@ -553,18 +665,27 @@ async def fetch_fanqie(
     genders: tuple[int, ...] | list[int] = (1,),
     categories: list[str] | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
+    depth: int = DEFAULT_DEPTH,
 ) -> tuple[list[dict], list[str], dict]:
     """抓番茄榜单。
 
     `categories` 传空 = 该性别的全部分类。`on_progress(已完成, 总数, 当前在抓什么)` 用来喂进度条。
-    返回 (书目行, 注记, 元信息)。单个分类抓失败只记一笔注记，不影响整体。
+    `depth` = 每个榜翻几页（1 页 10 本，上限 10 页 100 本）。
+    返回 (书目行, 注记, 元信息)。单页抓失败只记一笔注记，不影响整体。
+
+    ★ 走的是番茄页面自己用的翻页接口（参数见 `API_APP_ID` 那段注释），
+      所以每分类能拿到 `depth × 10 × 2` 本，而不是以前死卡在 20 本。
+      接口取不到 `rank_version` 时自动退回老的服务端渲染路径（每分类 20 本），
+      宁可少抓也不整轮报错。
     """
     genders = tuple(genders) or (1,)
+    depth = max(1, min(MAX_PAGES, int(depth or DEFAULT_DEPTH)))
     wanted = {c.strip() for c in (categories or []) if c.strip()}
     books: list[dict] = []
     notes: list[str] = []
     failures: list[str] = []
-    meta: dict[str, Any] = {"genders": list(genders), "categories": {}, "ranks": list(RANK_TYPES.values())}
+    meta: dict[str, Any] = {"genders": list(genders), "categories": {},
+                            "ranks": list(RANK_TYPES.values()), "depth": depth}
 
     async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True,
                                  headers={"user-agent": UA}) as client:
@@ -575,6 +696,9 @@ async def fetch_fanqie(
         tab_map = parse_fanqie_tabs(seed.text)
         if not tab_map:
             raise RuntimeError("番茄榜单页解析不出分类 tab（页面结构可能变了）")
+        seed_rank = (extract_initial_state(seed.text) or {}).get("rank") or {}
+        rank_version = str(seed_rank.get("rankVersion") or "").strip()
+        meta["rank_version"] = rank_version
 
         tasks: list[tuple[int, str, str, str]] = []
         for gender in genders:
@@ -600,47 +724,55 @@ async def fetch_fanqie(
         if not tasks:
             raise RuntimeError("没有可扫的分类（检查分类名是否写对）")
 
-        total = len(tasks)
+        use_api = bool(rank_version)
+        pages = depth if use_api else 1
+        total = len(tasks) * pages
         done = 0
         sem = asyncio.Semaphore(CONCURRENCY)
 
         async def one(gender: int, cid: str, name: str, rank_type: str) -> None:
             nonlocal done
-            async with sem:
-                url = f"{FANQIE_RANK_URL}{gender}_{rank_type}_{cid}"
-                label = RANK_TYPES[rank_type]
-                try:
-                    resp = await client.get(url)
-                    if resp.status_code != 200:
-                        failures.append(f"{name}·{label}(HTTP {resp.status_code})")
-                        return
-                    state = extract_initial_state(resp.text)
-                    state_rows = books_from_state(state, name, label)
-                    html_rows = parse_fanqie_rank(resp.text, name)
-                    rows = merge_books(html_rows, state_rows)
-                    if not rows:
-                        failures.append(f"{name}·{label}(页面结构变了)")
-                        return
-                    # 频道要记在书上：男女频有同名分类（两边都有「科幻末世」），
-                    # 不记频道的话聚合时会把两边的书合成一行。
-                    for row in rows:
-                        row["gender"] = gender
-                    books.extend(rows)
-                except Exception as exc:  # 单页失败不拖垮整轮
-                    failures.append(f"{name}·{label}({type(exc).__name__})")
-                finally:
-                    done += 1
-                    if on_progress:
-                        on_progress(done, total, f"{name} · {label}")
+            label = RANK_TYPES[rank_type]
+            rows: list[dict] = []
+            for page in range(pages):
+                async with sem:
+                    try:
+                        if use_api:
+                            got = await fetch_rank_page(
+                                client, gender, cid, rank_type,
+                                page * PAGE_SIZE, rank_version, name, label)
+                        else:
+                            got = await _ssr_page(client, gender, cid, rank_type, name, label)
+                        if not got:
+                            # 翻到空页就是到底了（total_num 只有 100），不算失败
+                            if page == 0:
+                                failures.append(f"{name}·{label}(空页)")
+                            break
+                        rows.extend(got)
+                    except Exception as exc:  # 单页失败不拖垮整轮
+                        failures.append(f"{name}·{label}第{page + 1}页({type(exc).__name__})")
+                    finally:
+                        done += 1
+                        if on_progress:
+                            on_progress(done, total, f"{name} · {label} · 第{page + 1}页")
+            # 频道要记在书上：男女频有同名分类（两边都有「科幻末世」），
+            # 不记频道的话聚合时会把两边的书合成一行。
+            for row in rows:
+                row["gender"] = gender
+            books.extend(rows)
 
         await asyncio.gather(*(one(g, cid, name, rt) for g, cid, name, rt in tasks))
 
     names = "、".join(GENDERS.get(g, str(g)) for g in genders)
-    notes.append(f"番茄（{names}）：书名已按番茄的字体偏移表解码成汉字；"
-                 f"若某条还带 ⟦…⟧，说明番茄换了字体、解码表没跟上，那部分原样保留。"
-                 f"每分类抓「阅读榜」+「新书榜」各 10 本。")
-    notes.append("番茄榜单是服务端渲染，一页固定 10 本；翻页接口要过字节签名（实测拿不到），"
-                 "所以用「两个榜取并集」凑够 20 本。")
+    if use_api:
+        notes.append(f"番茄（{names}）：走榜单翻页接口，每榜取前 {depth} 页（{depth * PAGE_SIZE} 本），"
+                     f"两个榜合计最多 {depth * PAGE_SIZE * 2} 本/分类。"
+                     f"在读取接口的 `read_count`，跟页面显示的「在读」是同一个口径。")
+    else:
+        notes.append(f"番茄（{names}）：**没取到榜单版本号，已退回老路径**（每分类只能拿 20 本）。"
+                     f"若长期这样，说明番茄改版了，需要重新核对接口参数。")
+    notes.append("书名已按番茄的字体偏移表解码成汉字；若某条还带 ⟦…⟧，"
+                 "说明番茄换了字体、解码表没跟上，那部分原样保留。")
     notes.append("起点：命令行被 JS challenge 拦截（202 拦截页），本次未取到；"
                  "可在浏览器打开起点榜单另存 HTML 后用 --html 离线解析。")
     if failures:
@@ -648,6 +780,24 @@ async def fetch_fanqie(
                      + ("…" if len(failures) > 8 else ""))
     meta["failed"] = failures
     return books, notes, meta
+
+
+async def _ssr_page(client, gender: int, cid: str, rank_type: str,
+                    name: str, label: str) -> list[dict]:
+    """兜底路径：抓服务端渲染的榜单页（每榜只有前 10 本）。
+
+    接口参数一旦失效（番茄改版），至少还能出 20 本/分类，不至于整轮报错。
+    """
+    resp = await client.get(f"{FANQIE_RANK_URL}{gender}_{rank_type}_{cid}")
+    if resp.status_code != 200:
+        raise RuntimeError(f"HTTP {resp.status_code}")
+    state = extract_initial_state(resp.text)
+    state_rows = books_from_state(state, name, label)
+    html_rows = parse_fanqie_rank(resp.text, name)
+    rows = merge_books(html_rows, state_rows)
+    if not rows:
+        raise RuntimeError("页面结构变了")
+    return rows
 
 
 def write_outputs(books: list[dict], notes: list[str], out_dir: Path, meta: dict) -> dict:
@@ -664,12 +814,16 @@ def write_outputs(books: list[dict], notes: list[str], out_dir: Path, meta: dict
     today = datetime.date.today().isoformat()
     prev_path = find_previous(out_dir)
     prev_books: list[dict] = []
+    prev_meta: dict = {}
     if prev_path:
         try:
-            prev_books = json.loads((prev_path / "books.json").read_text(encoding="utf-8")).get("books") or []
+            prev_payload = json.loads((prev_path / "books.json").read_text(encoding="utf-8"))
+            prev_books = prev_payload.get("books") or []
+            prev_meta = prev_payload.get("meta") or {}
         except (OSError, json.JSONDecodeError):
             prev_books = []
-    trend = diff_books(prev_books, books, prev_path.name if prev_path else "")
+    trend = diff_books(prev_books, books, prev_path.name if prev_path else "",
+                       prev_meta=prev_meta, cur_meta=meta)
 
     # 打分（原地写回 score / s_* 字段），seen_before 用来给「连续在榜」加分
     scored = score_books(books, today, {b["id"] for b in prev_books})
@@ -701,9 +855,10 @@ def scan_sync(
     out_dir: Path,
     genders: tuple[int, ...] | list[int] = (1,),
     categories: list[str] | None = None,
+    depth: int = DEFAULT_DEPTH,
 ) -> dict:
     """命令行用的同步入口（API 那边直接 await fetch_fanqie + write_outputs）。"""
-    books, notes, meta = asyncio.run(fetch_fanqie(genders, categories))
+    books, notes, meta = asyncio.run(fetch_fanqie(genders, categories, depth=depth))
     return write_outputs(books, notes, out_dir, meta)
 
 
@@ -711,6 +866,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="扫榜选题：题材分布 / 热度 / 字数 / 多榜重合")
     ap.add_argument("--tabs", help="只扫这些分类（逗号分隔，如 都市脑洞,玄幻脑洞）")
     ap.add_argument("--gender", default="1", help="性别：1=男频（默认），0=女频，all=两个都扫")
+    ap.add_argument("--depth", type=int, default=DEFAULT_DEPTH,
+                    help=f"每个榜翻几页（1 页 10 本，上限 {MAX_PAGES} 页；默认 {DEFAULT_DEPTH}）")
     ap.add_argument("--html", help="离线解析浏览器另存的起点榜单 HTML（可多个，逗号分隔）")
     ap.add_argument("--out", help="输出目录（默认 扫榜/{YYYYMMDD}/，相对当前目录）")
     args = ap.parse_args()
@@ -731,7 +888,7 @@ def main() -> None:
     else:
         genders = (1, 0) if args.gender == "all" else (int(args.gender),)
         cats = [t.strip() for t in args.tabs.split(",")] if args.tabs else None
-        result = scan_sync(out_dir, genders, cats)
+        result = scan_sync(out_dir, genders, cats, depth=args.depth)
 
     top = result["aggregate"]["distribution"][:5]
     print(f"已写入 {result['dir']}/题材分布.md 与 books.json（{result['count']} 行）")

@@ -1806,9 +1806,11 @@ class MarketScanPayload(BaseModel):
 
     `genders` 用番茄的口径：1=男频、0=女频。
     `categories` 留空 = 该性别的全部分类；填了就按分类名（或 id）过滤。
+    `depth` = 每个榜翻几页（1 页 10 本，上限 10 页 = 100 本；默认 3 页）。
     """
     genders: list[int] = [1]
     categories: list[str] = []
+    depth: int = market_scan.DEFAULT_DEPTH
 
 
 def _market_job_public(job: dict[str, Any]) -> dict[str, Any]:
@@ -1820,12 +1822,15 @@ def _market_job_public(job: dict[str, Any]) -> dict[str, Any]:
 async def start_market_scan(payload: MarketScanPayload | None = None) -> JSONResponse:
     """起一轮扫榜。立刻返回 job_id，进度用 GET /api/market/scan/{job_id} 轮询。
 
-    为什么不直接同步返回结果：男频 19 个分类 × 2 个榜 = 38 个请求，
-    实测 20~40 秒。挂在一次 HTTP 请求上，前端只能干等，中途也没有进度可看。
+    为什么不直接同步返回结果：男频 19 个分类 × 2 个榜 × 3 页 = 114 个请求，
+    全量（每榜 10 页）是 380 个，要一两分钟。挂在一次 HTTP 请求上，
+    前端只能干等，中途也没有进度可看。
     """
     genders = [g for g in ((payload.genders if payload else None) or [1])
                if g in market_scan.GENDERS] or [1]
     categories = [c.strip() for c in ((payload.categories if payload else None) or []) if c.strip()]
+    depth = int((payload.depth if payload else None) or market_scan.DEFAULT_DEPTH)
+    depth = max(1, min(market_scan.MAX_PAGES, depth))
 
     job_id = uuid.uuid4().hex[:12]
     out_dir = MARKET_DIR / time.strftime("%Y%m%d-%H%M%S")
@@ -1849,7 +1854,8 @@ async def start_market_scan(payload: MarketScanPayload | None = None) -> JSONRes
 
     async def run() -> None:
         try:
-            books, notes, meta = await market_scan.fetch_fanqie(genders, categories, progress)
+            books, notes, meta = await market_scan.fetch_fanqie(
+                genders, categories, progress, depth=depth)
             job["result"] = market_scan.write_outputs(books, notes, out_dir, meta)
             job["status"] = "done"
             job["phase"] = "完成"

@@ -43,7 +43,8 @@
   <div class="page-head">
     <h1>📊 扫榜选题</h1>
     <p>抓番茄榜单，回答三个问题：<b>现在什么题材火</b>、<b>比上次涨了还是跌了</b>、<b>哪本值得拆着学</b>。
-       每个分类抓「阅读榜」（30 万字以上，现在最火）+「新书榜」（30 万字以下，新人还有没有位置）各 10 本。</p>
+       每个分类抓「阅读榜」（30 万字以上，现在最火）+「新书榜」（30 万字以下，新人还有没有位置），
+       每榜最多 100 本，抓多少由下面的「扫多深」决定。</p>
   </div>
 
   <div class="grid cols-2">
@@ -53,7 +54,15 @@
       <select id="gender">
         <option value="1" selected>男频（默认）</option>
         <option value="0">女频</option>
-        <option value="all">男女频都扫（页数翻倍，约 2 分钟）</option>
+        <option value="all">男女频都扫（时间翻倍）</option>
+      </select>
+
+      <label>扫多深</label>
+      <select id="depth">
+        <option value="1">浅（每榜 1 页 = 20 本/分类，最快）</option>
+        <option value="3" selected>标准（每榜 3 页 = 60 本/分类）</option>
+        <option value="5">深（每榜 5 页 = 100 本/分类）</option>
+        <option value="10">全量（每榜 10 页 = 200 本/分类，最慢）</option>
       </select>
 
       <label>扫哪些分类</label>
@@ -67,7 +76,8 @@
       <div class="row" style="margin-top:12px">
         <button class="btn primary" id="start">🚀 开始扫榜</button>
       </div>
-      <div class="hint">不选任何分类 = 扫该频道全部分类。男频 19 个分类约 30 秒，男女频都扫约 2 分钟。</div>
+      <div class="hint">不选任何分类 = 扫该频道全部分类。
+        男频 19 个分类：浅约 30 秒、标准约 1 分钟、全量约 3 分钟。男女频都扫再翻一倍。</div>
 
       <div id="progress-wrap" style="margin-top:12px">
         <div class="empty">尚未开始</div>
@@ -252,10 +262,12 @@ async function startScan() {
   const genders = sel === "all" ? [1, 0] : [parseInt(sel, 10)];
   const categories = [];
   picked.forEach(function (key) { categories.push(key); });
+  const depth = parseInt($("depth").value, 10) || 3;
   $("start").disabled = true;
   renderProgress({ status: "running", phase: "正在起任务…", done: 0, total: 0 });
   try {
-    const r = await API.post("/api/market/scan", { genders: genders, categories: categories });
+    const r = await API.post("/api/market/scan",
+      { genders: genders, categories: categories, depth: depth });
     poll(r.job_id);
   } catch (e) {
     $("start").disabled = false;
@@ -395,7 +407,19 @@ function renderTrend(trend) {
   const newBooks = trend.new_books || [];
   const gone = trend.gone_books || [];
 
-  let html = '<div class="grid cols-2">';
+  let html = "";
+  /* 两次扫的深度不一样时要说清楚，否则「新上榜」会看着像榜单大换血 */
+  if (trend.pos_limit) {
+    const narrowed = (trend.prev_limit !== trend.cur_limit);
+    html += '<div class="hint" style="margin-bottom:8px">对比范围：每个榜前 '
+      + trend.pos_limit + " 名"
+      + (narrowed
+        ? "（上次扫到第 " + trend.prev_limit + " 名、这次第 " + trend.cur_limit
+          + " 名，只比两边都覆盖到的部分）"
+        : "")
+      + "。</div>";
+  }
+  html += '<div class="grid cols-2">';
   html += '<div><h3>题材涨跌（在读均值，对比 ' + esc(trend.prev_id) + "）</h3>";
   if (!up.length && !down.length) {
     html += '<div class="hint">没有可比的分类</div>';

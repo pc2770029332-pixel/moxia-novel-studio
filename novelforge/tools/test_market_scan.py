@@ -104,6 +104,41 @@ def main() -> None:
     ok("女频·悬疑脑洞" not in cats, "趋势：同名分类分不清频道时不瞎比（不给假涨跌）")
     ok(len(tr["ambiguous"]) == 2, f"趋势：歧义分类被列出（实际 {len(tr['ambiguous'])}）")
 
+    # (5) 翻页接口的字段映射：`read_count` 是在读（个），要换算成万
+    api_rows = [{
+        "bookId": "123", "bookName": "\ue4c2诡异物语", "wordNumber": "1623360",
+        "read_count": "1623360", "creationStatus": "0",
+        "lastChapterUpdateTime": "1796550009", "abstract": "重生+系统",
+        "lastChapterTitle": "第1508章 王国老臣", "currentPos": 7,
+    }]
+    got = ms.books_from_api(api_rows, "都市高武", "阅读榜")
+    ok(len(got) == 1 and got[0]["id"] == "/page/123", "接口书目：id 拼接")
+    ok(got[0]["reading_wan"] == 162.3, f"接口书目：read_count 换算成万（实际 {got[0]['reading_wan']}）")
+    ok(got[0]["word_wan"] == 162.3, "接口书目：字数换算成万")
+    ok(got[0]["status"] == "已完结", "接口书目：creationStatus 0=已完结")
+    ok("⟦" not in got[0]["name_raw"] and "诡异" in got[0]["name_raw"], "接口书目：书名同样要解码")
+    ok(got[0]["last_chapter"] == "第1508章 王国老臣", "接口书目：带上最新章标题")
+
+    # (6) 深度不同时不能把「多扫出来的」全算成新上榜
+    def bk2(i, cat, gender, pos):
+        return {"id": f"/page/{i}", "name_raw": f"书{i}", "gender": gender,
+                "categories": [cat], "ranks": ["阅读榜"], "reading_wan": 10.0, "pos": pos}
+
+    prev_deep = [bk2(i, "东方仙侠", 1, i) for i in range(1, 11)]          # 上次只扫到第 10 名
+    cur_deep = prev_deep + [bk2(i, "东方仙侠", 1, i) for i in range(11, 101)]  # 这次扫到第 100 名
+    tr2 = ms.diff_books(prev_deep, cur_deep, "p",
+                        prev_meta={"depth": 1}, cur_meta={"depth": 10})
+    ok(tr2["pos_limit"] == 10, f"趋势：按两次共同覆盖的名次截取（实际 {tr2['pos_limit']}）")
+    ok(len(tr2["new_books"]) == 0, f"趋势：多扫出来的 90 名不算新上榜（实际 {len(tr2['new_books'])}）")
+
+    # (7) 上次只扫男频时，女频的书不能被算成「新上榜」
+    prev_male = [bk2(i, "悬疑脑洞", 1, i) for i in range(1, 6)]
+    cur_both = prev_male + [bk2(100 + i, "悬疑脑洞", 0, i) for i in range(1, 6)]
+    tr3 = ms.diff_books(prev_male, cur_both, "p",
+                        prev_meta={"depth": 1}, cur_meta={"depth": 1})
+    ok(len(tr3["new_books"]) == 0,
+       f"趋势：上次没扫的频道不算新上榜（实际 {len(tr3['new_books'])}）")
+
     print(f"\n结果：{PASS}/{PASS} 项通过")
 
 
