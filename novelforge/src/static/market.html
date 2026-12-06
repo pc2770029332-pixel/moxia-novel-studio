@@ -10,6 +10,9 @@
   #table, #books, #picks { overflow-x: auto; }
   #table table, #books table, #picks table { font-size: 12.5px; }
   #table th, #table td, #picks th, #picks td { white-space: nowrap; padding: 5px 9px; }
+  /* 元素/书名两张卡片里的表：左对齐、占满宽度，别被默认的 margin:auto 居中 */
+  #titles table, #elements table { width: 100%; margin: 0 0 4px; font-size: 12.5px; }
+  #titles th, #titles td, #elements th, #elements td { padding: 5px 9px; text-align: left; }
   #books th, #books td { padding: 5px 9px; }
   #books th { white-space: nowrap; }
   #books td:first-child { min-width: 220px; }
@@ -96,6 +99,21 @@
     <h2>题材热度</h2>
     <div class="hint" style="margin-bottom:6px">按「在读均值」排序。「比上次」是跟上一次快照比的涨跌（涨红跌绿）。</div>
     <div class="md-body" id="table"><div class="empty">还没有数据</div></div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h2>元素风向标</h2>
+    <div class="hint" style="margin-bottom:6px">从<b>简介里的【】标签</b>抽的 —— 番茄的作者会主动把卖点写成【A+B+C】，因为要被人搜到。
+      这是作者自己认定的元素，比从正文猜准。<b>「比全体」= 带这个元素的书的平均在读，比全体平均高/低多少</b>（涨红跌绿）。
+      样本少于 3 本的词不列。作者话术（「纯手搓」「评分刚出」）已过滤。</div>
+    <div id="elements"><div class="empty">还没有数据</div></div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h2>书名风向标</h2>
+    <div class="hint" style="margin-bottom:6px">书名长度、结构、以及<b>哪个词放进书名平均在读更高</b>。
+      只有出现在 ≥5 本书里的词才统计 —— 3 本书撑不起一个结论。</div>
+    <div id="titles"><div class="empty">还没有数据</div></div>
   </div>
 
   <div class="card" style="margin-top:16px">
@@ -325,6 +343,10 @@ function showResult(payload) {
   $("notes").innerHTML = notes.length
     ? notes.map(function (n) { return "· " + esc(n); }).join("<br>") : "";
 
+  /* 元素风向标 + 书名风向标 */
+  renderElements(payload.elements || {});
+  renderTitles(payload.titles || {});
+
   /* 题材热度（带涨跌） */
   const trendMap = {};
   (trend.categories || []).forEach(function (c) { trendMap[c.category] = c.delta_avg; });
@@ -391,6 +413,111 @@ function showResult(payload) {
     + cats.map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + "</option>"; }).join("");
 
   renderBooks();
+}
+
+/* 涨跌标签：涨红跌绿（中文习惯） */
+function liftTag(pct) {
+  if (pct === null || pct === undefined || !isFinite(pct)) return '<span class="meta">—</span>';
+  const cls = pct > 0 ? "up" : (pct < 0 ? "down" : "meta");
+  const sign = pct > 0 ? "+" : "";
+  return '<span class="' + cls + '">' + sign + pct.toFixed(0) + "%</span>";
+}
+
+function renderElements(el) {
+  const box = $("elements");
+  if (!el || !el.tagged_books) {
+    box.innerHTML = '<div class="empty">这次没有书目带【】标签，或者还没重扫。重扫一轮就有。</div>';
+    return;
+  }
+  let html = '<div class="hint" style="margin-bottom:8px">'
+    + "带标签的书 <b>" + el.tagged_books + "</b> / " + el.total_books + " 本，"
+    + "去重后 <b>" + el.tags + "</b> 个元素，全体平均在读 <b>" + num(el.overall_avg_reading) + "</b> 万。"
+    + '<span class="meta"> ' + esc(el.noise_note || "") + "</span></div>";
+
+  /* 分维度 */
+  const dims = el.by_dimension || {};
+  const order = ["感情线", "金手指", "风格基调", "冲突/剧情", "舞台/身份", "其他"];
+  const cols = order.filter(function (d) { return (dims[d] || []).length; });
+  if (cols.length) {
+    html += '<div class="grid cols-2">';
+    cols.forEach(function (d) {
+      html += '<div><h3>' + esc(d) + "</h3><div class=\"list\">"
+        + dims[d].map(function (r) {
+            return '<div class="item"><div class="grow"><b>' + esc(r.tag) + "</b> "
+              + '<span class="meta">' + r.books + " 本 · 在读 " + num(r.avg_reading) + " 万</span></div>"
+              + liftTag(r.lift_pct) + "</div>";
+          }).join("")
+        + "</div></div>";
+    });
+    html += "</div>";
+  }
+
+  /* 作者自曝的完读率 */
+  const comp = (el.completion || [])[0];
+  if (comp) {
+    html += '<h3 style="margin-top:14px">作者自曝的完读率（' + comp.books + " 本写了）</h3>"
+      + '<div class="hint">完读率比在读值钱 —— 在读能靠推荐位刷，完读刷不出来。中位数 '
+      + comp.median_pct + "%。</div><div class=\"list\">"
+      + comp.top.map(function (c) {
+          return '<div class="item"><div class="grow">' + esc(c.name) + "</div>"
+            + '<span class="meta">在读 ' + num(c.reading_wan) + " 万</span>"
+            + '<span class="up">完读 ' + c.pct + "%</span></div>";
+        }).join("")
+      + "</div>";
+  }
+  box.innerHTML = html;
+}
+
+function renderTitles(ts) {
+  const box = $("titles");
+  if (!ts || !ts.books) {
+    box.innerHTML = '<div class="empty">还没有数据</div>';
+    return;
+  }
+  let html = '<div class="hint" style="margin-bottom:8px">'
+    + "统计 " + ts.books + " 本书名，全体平均在读 <b>" + num(ts.overall_avg_reading) + "</b> 万。"
+    + "样本少于 " + ts.min_books + " 本的不统计。</div>";
+
+  /* 长度 */
+  if ((ts.length || []).length) {
+    html += "<h3>书名长度</h3><table><thead><tr><th>长度</th><th>书数</th><th>在读均值（万）</th></tr></thead><tbody>"
+      + ts.length.map(function (r) {
+          return "<tr><td>" + esc(r.range) + "</td><td>" + r.books + "</td>"
+            + "<td>" + num(r.avg_reading)
+            + (r.reliable === false ? ' <span class="meta">样本少，别当结论</span>' : "")
+            + "</td></tr>";
+        }).join("")
+      + "</tbody></table>";
+  }
+
+  /* 结构 */
+  if ((ts.structure || []).length) {
+    html += "<h3 style='margin-top:12px'>书名结构（带 vs 不带）</h3>"
+      + "<table><thead><tr><th>特征</th><th>带这个的书</th><th>带的平均在读</th><th>不带的平均在读</th><th>差多少</th></tr></thead><tbody>"
+      + ts.structure.map(function (r) {
+          return "<tr><td>" + esc(r.label) + "</td><td>" + r.books + "</td>"
+            + "<td>" + num(r.avg_reading) + "</td><td>" + num(r.without_avg) + "</td>"
+            + "<td>" + liftTag(r.lift_pct) + "</td></tr>";
+        }).join("")
+      + "</tbody></table>";
+  }
+
+  /* 哪些词放进书名更值钱 */
+  if ((ts.lift || []).length) {
+    html += "<h3 style='margin-top:12px'>书名里带这个词，平均在读高多少</h3>"
+      + '<div class="hint">只统计出现在 ≥' + ts.min_books + " 本书里的词。正数=带它的书更火，负数=带它的书偏冷。</div>"
+      + '<div class="grid cols-2">';
+    const half = Math.ceil(ts.lift.length / 2);
+    [ts.lift.slice(0, half), ts.lift.slice(half)].forEach(function (group) {
+      html += '<div class="list">' + group.map(function (r) {
+        return '<div class="item"><div class="grow"><b>' + esc(r.word) + "</b> "
+          + '<span class="meta">' + r.books + " 本 · " + num(r.avg_reading) + " 万</span></div>"
+          + liftTag(r.lift_pct) + "</div>";
+      }).join("") + "</div>";
+    });
+    html += "</div>";
+  }
+  box.innerHTML = html;
 }
 
 function renderTrend(trend) {

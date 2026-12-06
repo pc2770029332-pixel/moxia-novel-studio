@@ -139,6 +139,43 @@ def main() -> None:
     ok(len(tr3["new_books"]) == 0,
        f"趋势：上次没扫的频道不算新上榜（实际 {len(tr3['new_books'])}）")
 
+    # ── 元素风向标 / 书名风向标（2026-12-06 新增）──
+    from src.market_elements import (classify, element_matrix, extract_completion,
+                                     extract_tags, title_stats)
+
+    tags = extract_tags("【都市高武+无敌+多女主】【纯手搓】【评分刚出】正文正文")
+    ok(tags == ["都市高武", "无敌", "多女主"], f"简介标签：切【】并按+拆开（实际 {tags}）")
+    ok("纯手搓" not in tags and "评分刚出" not in tags, "简介标签：作者话术被过滤")
+    ok(extract_tags("【爽文+爽文】") == ["爽文"], "简介标签：去重")
+    ok(extract_tags("【无CP】") == extract_tags("【无cp】"), "简介标签：英文大小写归一（无CP = 无cp）")
+
+    ok(extract_completion("刚出评分，10万字完读30%+") == 0.3, "完读率：30% → 0.30")
+    ok(extract_completion("十万完读39.02%") == 0.39, "完读率：带小数（保留 3 位）")
+    ok(extract_completion("没有这个数据") is None, "完读率：没写就返回 None")
+
+    ok(classify("多女主") == "感情线", "归类：多女主→感情线（不能归成身份）")
+    ok(classify("无系统") == "金手指", "归类：无系统→金手指")
+    ok(classify("西幻") == "舞台/身份", "归类：西幻→舞台（原来掉进「其他」）")
+    ok(classify("完全不认识的词") == "其他", "归类：认不出→其他")
+
+    def mb(name, tags_, reading):
+        return {"id": "/p/" + name, "name_raw": name, "tags": tags_, "reading_wan": reading}
+
+    el = element_matrix([mb("甲", ["高武"], 100.0), mb("乙", ["高武"], 60.0),
+                         mb("丙", ["多女主"], 20.0), mb("丁", [], 20.0)], min_books=2)
+    ok(el["tagged_books"] == 3, "元素矩阵：只算带标签的书")
+    ok(el["top"][0]["tag"] == "高武" and el["top"][0]["books"] == 2, "元素矩阵：按出现次数排")
+    ok(el["top"][0]["lift_pct"] == 60.0, f"元素矩阵：lift = 80/50-1 = 60%（实际 {el['top'][0]['lift_pct']}）")
+
+    # 书名：n-gram 去冗余 ——「全民领主」不该同时冒出「民领」「民领主」
+    books_t = [mb(f"全民领主{i}", [], 30.0) for i in range(6)]
+    books_t += [mb(f"别的书名{i}", [], 10.0) for i in range(6)]
+    ts = title_stats(books_t, min_books=5)
+    words = [r["word"] for r in ts["lift"]]
+    ok("民领" not in words and "民领主" not in words,
+       f"书名：错位切片被去掉（实际 {words[:6]}）")
+    ok(any("全民" in w for w in words), "书名：保留了有信息量的长词")
+
     print(f"\n结果：{PASS}/{PASS} 项通过")
 
 

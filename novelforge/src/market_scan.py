@@ -37,6 +37,7 @@ from typing import Any, Callable
 import httpx
 
 from .fanqie_font import decode as decode_font
+from .market_elements import element_matrix, extract_completion, extract_tags, title_stats
 from .market_score import score_books, trope_stats
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -216,6 +217,7 @@ def books_from_state(state: dict | None, category: str, rank_label: str) -> list
         if not bid:
             continue
         words = _to_float(row.get("wordNumber"))
+        abstract_full = _clean(row.get("abstract"))
         out.append({
             "id": f"/page/{bid}",
             "name_raw": _clean(row.get("bookName")),
@@ -225,7 +227,9 @@ def books_from_state(state: dict | None, category: str, rank_label: str) -> list
             # 实测 creationStatus: "1" = 连载中，"0" = 已完结（跟 HTML 里的状态文字逐本对得上）
             "status": "已完结" if str(row.get("creationStatus")) == "0" else "连载中",
             "last_update": _ts_date(row.get("lastChapterUpdateTime")),
-            "abstract": _clean(row.get("abstract"))[:160],
+            "abstract": abstract_full[:160],
+            "tags": extract_tags(abstract_full),
+            "completion": extract_completion(abstract_full),
             "pos": row.get("currentPos"),
         })
     return out[:PER_TAB_LIMIT]
@@ -271,6 +275,9 @@ def books_from_api(rows: list[dict], category: str, rank_label: str) -> list[dic
             continue
         words = _to_float(row.get("wordNumber"))
         reads = _to_float(row.get("read_count"))
+        # 简介全文只用来抽标签，存库的还是前 160 字 ——
+        # 7200 本书存全文会让 books.json 从 9MB 涨到 30MB 以上，页面加载会卡。
+        abstract_full = _clean(row.get("abstract"))
         out.append({
             "id": f"/page/{bid}",
             "name_raw": _clean(row.get("bookName")),
@@ -280,7 +287,9 @@ def books_from_api(rows: list[dict], category: str, rank_label: str) -> list[dic
             "reading_wan": round(reads / 10000, 1) if reads else None,
             "status": "已完结" if str(row.get("creationStatus")) == "0" else "连载中",
             "last_update": _ts_date(row.get("lastChapterUpdateTime")),
-            "abstract": _clean(row.get("abstract"))[:160],
+            "abstract": abstract_full[:160],
+            "tags": extract_tags(abstract_full),
+            "completion": extract_completion(abstract_full),
             "last_chapter": _clean(row.get("lastChapterTitle")),
             "pos": row.get("currentPos"),
         })
@@ -839,6 +848,8 @@ def write_outputs(books: list[dict], notes: list[str], out_dir: Path, meta: dict
         "picks": picks,
         "trend": trend,
         "tropes": trope_stats(books),
+        "elements": element_matrix(books),
+        "titles": title_stats(books),
         "notes": notes,
         "meta": {**meta, "scanned_at": datetime.datetime.now().isoformat(timespec="seconds")},
     }
@@ -848,6 +859,7 @@ def write_outputs(books: list[dict], notes: list[str], out_dir: Path, meta: dict
     (out_dir / "题材分布.md").write_text(text, encoding="utf-8")
     return {"dir": str(out_dir), "aggregate": safe, "markdown": text, "picks": picks,
             "trend": trend, "tropes": payload["tropes"],
+            "elements": payload["elements"], "titles": payload["titles"],
             "books": books, "notes": notes, "count": len(books)}
 
 
