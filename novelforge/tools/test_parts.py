@@ -117,7 +117,9 @@ def test_style_prompt() -> None:
 # ---------------------------------------------------------------- 5. 真目录
 def test_build_parts_real() -> None:
     print("【5】真蒸馏目录（端到端验证-前6章）")
-    d = Path.home() / "Desktop/novelforge/蒸馏/端到端验证-前6章-025r8i"
+    d = Path(__file__).resolve().parent / "fixtures" / "distill-sample"
+    if not d.exists():
+        d = Path.home() / "Desktop/novelforge/蒸馏/端到端验证-前6章-025r8i"
     if not d.exists():
         print("    ⏭  目录不存在，跳过")
         return

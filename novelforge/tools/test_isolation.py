@@ -31,7 +31,9 @@ from src.creation import material as MAT               # noqa: E402
 from src.creation.engine import NovelInput, NovelWorkflow  # noqa: E402
 
 _fail = 0
-REAL_SRC = Path.home() / "Desktop/novelforge/蒸馏/端到端验证-前6章-025r8i"
+# 真蒸馏样本：优先用仓库内的 fixtures（不随旧目录搬走），旧路径留作兜底
+_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "distill-sample"
+REAL_SRC = _FIXTURE if _FIXTURE.exists() else Path.home() / "Desktop/novelforge/蒸馏/端到端验证-前6章-025r8i"
 
 # A 书素材里的独有标记（真书原文，B 书绝不该出现）
 MARK_PERSON = "渡边彻"

@@ -67,3 +67,6 @@ novelforge/logs/
 # NovelForge 的旧扫榜产物与改造前备份（数据/备份不入库）
 novelforge/扫榜/
 novelforge/.backup-*/
+
+# ===== novelforge 自检用的真蒸馏样本（264K，派生自真书，不入库）=====
+novelforge/tools/fixtures/

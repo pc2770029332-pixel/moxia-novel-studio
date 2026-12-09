@@ -23,7 +23,9 @@ from src.creation import adapt, material as MAT  # noqa: E402
 from src.creation.engine import NovelInput, NovelWorkflow  # noqa: E402
 
 _fail = 0
-SRC = Path.home() / "Desktop/novelforge/蒸馏/端到端验证-前6章-025r8i"
+# 真蒸馏样本：优先用仓库内的 fixtures（不随旧目录搬走），旧路径留作兜底
+_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "distill-sample"
+SRC = _FIXTURE if _FIXTURE.exists() else Path.home() / "Desktop/novelforge/蒸馏/端到端验证-前6章-025r8i"
 
 GOOD_PLAN = {
     "title": "我在东京当恋爱顾问",

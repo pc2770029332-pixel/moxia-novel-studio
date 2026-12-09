@@ -20,7 +20,9 @@ from src.creation import material as M  # noqa: E402
 from src.distill import parts as P      # noqa: E402
 
 _fail = 0
-SRC = Path.home() / "Desktop/novelforge/蒸馏/端到端验证-前6章-025r8i"
+# 真蒸馏样本：优先用仓库内的 fixtures（不随旧目录搬走），旧路径留作兜底
+_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "distill-sample"
+SRC = _FIXTURE if _FIXTURE.exists() else Path.home() / "Desktop/novelforge/蒸馏/端到端验证-前6章-025r8i"
 
 
 def check(cond: bool, msg: str) -> None:
