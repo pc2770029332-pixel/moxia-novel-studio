@@ -9,7 +9,7 @@
 </head>
 <body>
 <nav class="nav">
-<span class="brand"><span class="logo">📚</span>
+<span class="brand"><span class="logo">📚</span> NovelForge</span>
   <a class="link" href="/distill.html">📖 知识蒸馏</a>
   <a class="link" href="/create.html">✍️ 小说创作</a>
   <a class="link" href="/market.html">📊 扫榜选题</a>
@@ -24,7 +24,7 @@
 <div class="container">
   <div class="page-head">
     <h1>📖 知识蒸馏</h1>
-    <p>把一本书浓缩成可复用的结构化卡片：给我一本书（上传 txt/md 或粘贴文本），自动抽取人物、情节、世界观，产出「世界观设定 / 人物卡 / 情节脉络 / 蒸馏总览」四份文档。</p>
+    <p>给我一本书（上传 txt/md 或粘贴文本），产出六份可直接用的素材：<b>全书总纲</b>（主要人物 / 世界观 / 主线结构 / 换皮指南）、<b>章节细纲</b>（逐章软骨架 + 表层，换皮照着换）、<b>文风档案</b>（量化数字 + 12 维写法分析），以及人物卡 / 世界观设定 / 情节脉络三份全量清单。</p>
   </div>
 
   <div class="grid cols-2">
@@ -40,6 +40,15 @@
           <option value="high">high · 精（高频合并+每类独立成稿）</option>
         </select>
       </div>
+      <label>章节细纲粒度</label>
+      <div class="row">
+        <select id="grain">
+          <option value="1" selected>每章一条（最细，能合并成粗的）</option>
+          <option value="3">每 3 章一条（省 2/3 调用，细节略粗）</option>
+          <option value="0">不生成细纲（只要卡片和文风）</option>
+        </select>
+      </div>
+      <div class="hint">细的能合并成粗的，粗的拆不回细的。代价是：<b>每章一条 = 一章一次模型调用</b>，章多的书要多等一会儿。</div>
       <label>上传书籍文件（.txt / .md）</label>
       <input id="file" type="file" accept=".txt,.md,.text">
       <div class="hint">或直接在下方粘贴正文（两种方式二选一，粘贴优先）。</div>
@@ -65,7 +74,7 @@
 
   <div class="card" style="margin-top:16px">
     <h2>蒸馏产物</h2>
-    <div id="files"><div class="empty">完成后这里会列出四份结构化文档，可预览与下载。</div></div>
+    <div id="files"><div class="empty">每产出一份文档就会出现在这里，不用等整本书跑完。</div></div>
   </div>
 
   <div class="card" style="margin-top:16px">
@@ -128,6 +137,8 @@ function renderProgress(d) {
     <div class="kv">
       <span>已处理 ${d.processed_chunks || 0}/${d.total_chunks || 0} 块</span>
       ${stats.characters != null ? `<span class="pill">人物 ${stats.characters}</span><span class="pill">情节 ${stats.events}</span><span class="pill">世界观 ${stats.world}</span>` : ""}
+      ${stats.chapter_outlines ? `<span class="pill">细纲 ${stats.chapter_outlines}</span>` : ""}
+      ${stats.style ? `<span class="pill">文风 ✅</span>` : ""}
     </div>
     ${d.error_message ? `<div class="kv"><span class="pill" style="color:#dc2626">${esc(d.error_message)}</span></div>` : ""}`;
 }
@@ -170,6 +181,8 @@ function openStreamJob(jobId) {
     const d = obj.data;
     if (obj.event === "progress") log(`▪ ${d.message || d.phase}`);
     else if (obj.event === "warn") log("⚠ " + d.message);
+    // 每产出一份文档就刷新一次产物区：一本书跑十几分钟，不能让人盯着空列表干等
+    else if (obj.event === "file") { log("📄 " + (d.message || d.name)); renderFiles(jobId); }
     else if (obj.event === "start" || obj.event === "snapshot" || obj.event === "done" || obj.event === "error") {
       renderProgress(d);
       if (obj.event === "done") {
@@ -196,12 +209,13 @@ async function startDistill() {
   }
   if (!text) { toast("请上传文件或粘贴正文", true); return; }
   const depth = $("depth").value;
+  const outline_grain = parseInt($("grain").value, 10) || 0;
   $("start").disabled = true; $("cancel").disabled = false;
   $("log").textContent = "";
-  log(`提交蒸馏：${title || "未命名"} / ${depth} / ${text.length} 字`);
+  log(`提交蒸馏：${title || "未命名"} / ${depth} / 细纲${outline_grain ? (outline_grain === 1 ? "每章" : `每${outline_grain}章`) : "不生成"} / ${text.length} 字`);
   log(`抽取阶段并发 ${depth === "low" ? "6" : "6"} 路，进度按原文顺序保序归并`);
   try {
-    const r = await API.post("/api/distill/start", { title, text, depth });
+    const r = await API.post("/api/distill/start", { title, text, depth, outline_grain });
     currentJob = r.job_id;
     log("已创建任务：" + r.job_id);
     openStreamJob(r.job_id);
@@ -300,10 +314,23 @@ $("cancel").onclick = async () => {
   $("start").disabled = false; $("cancel").disabled = true;
 };
 $("clear").onclick = () => { $("text").value = ""; $("title").value = ""; $("file").value = ""; };
-$("text").addEventListener("input", () => {
-  const n = $("text").value.length;
-  $("est").textContent = n ? `约 ${n} 字，预计分块 ${Math.max(1, Math.ceil(n / 6000))} 次（每次一次模型调用）` : "";
-});
+$("text").addEventListener("input", estimate);
+$("grain").addEventListener("change", estimate);
+
+// 预估调用次数。为什么要在点之前算：细纲是「一章一次调用」，
+// 一本 300 章的书点下去就是 300 次请求，用户有权在点之前知道这件事。
+function estimate() {
+  const text = $("text").value;
+  const n = text.length;
+  if (!n) { $("est").textContent = ""; return; }
+  const chs = (text.match(/第\s*[一二三四五六七八九十百千0-9]+\s*[章卷部篇集回]/g) || []).length;
+  const grain = parseInt($("grain").value, 10) || 0;
+  const chunks = Math.max(1, Math.ceil(n / 6000));
+  const outlineCalls = grain ? Math.max(1, Math.ceil(chs / grain)) : 0;
+  const total = chunks + outlineCalls + 5;
+  $("est").innerHTML = `约 ${n} 字 · 识别到 ${chs} 个章节标题<br>`
+    + `预估调用：抽取 ${chunks} 次 + 细纲 ${outlineCalls} 次 + 汇总约 5 次 ≈ <b>${total} 次</b>`;
+}
 
 const params = new URLSearchParams(location.search);
 if (params.get("job")) openJob(params.get("job"));

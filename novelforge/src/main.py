@@ -27,6 +27,7 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,8 @@ from pydantic import BaseModel
 from . import api_history, config, market_scan, platforms, providers
 from .distill.engine import DistillJob
 from .creation.engine import CARD_KIND_LABEL, CARD_KINDS, NovelInput, NovelWorkflow
+from .creation import adapt, material
+from .distill import parts as parts_mod
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -374,6 +377,7 @@ def _rebuild_distill_job(folder: Path) -> dict[str, Any] | None:
     return {
         "id": meta.get("id", folder.name), "title": meta.get("title", folder.name),
         "depth": meta.get("depth", "medium"), "status": status,
+        "outline_grain": meta.get("outline_grain", 1),
         "error_message": meta.get("error_message", ""), "created_at": meta.get("created_at", ""),
         "finished_at": meta.get("finished_at", ""), "total_chunks": meta.get("total_chunks", 0),
         "processed_chunks": meta.get("total_chunks", 0), "current_phase": "完成" if status == "done" else "中断",
@@ -902,6 +906,8 @@ class DistillPayload(BaseModel):
     text: str
     depth: str = "medium"
     settings: dict[str, dict[str, Any]] | None = None
+    # 细纲粒度：1 = 每章一条，3 = 三章合一条，0 = 不生成（省时间省钱）
+    outline_grain: int = 1
 
 
 class RenamePayload(BaseModel):
@@ -923,7 +929,8 @@ async def start_distill(payload: DistillPayload) -> JSONResponse:
     title = payload.title.strip() or "未命名书籍"
     output_dir = _unique_dir(config.DISTILL_DIR, title, "book")
     bus = EventBus()
-    job = DistillJob(job_id, title, payload.text, payload.depth, settings, output_dir, event_queue=bus)
+    job = DistillJob(job_id, title, payload.text, payload.depth, settings, output_dir,
+                     event_queue=bus, outline_grain=payload.outline_grain)
     _distill_jobs[job_id] = job
     _distill_buses[job_id] = bus
     _tasks[job_id] = asyncio.create_task(_run_distill_guarded(job_id))
@@ -1107,10 +1114,13 @@ async def rerun_distill(job_id: str) -> JSONResponse:
     except Exception:
         meta = {}
     title, depth = meta.get("title", folder.name), meta.get("depth", "medium")
+    # 重跑沿用上次选的细纲粒度，不然用户明明选了「每章」，重跑一次悄悄变成别的粒度
+    grain = int(meta.get("outline_grain", 1) or 0)
 
     settings = _load_settings()
     bus = EventBus()
-    job = DistillJob(job_id, title, text, depth, settings, folder, event_queue=bus)
+    job = DistillJob(job_id, title, text, depth, settings, folder,
+                     event_queue=bus, outline_grain=grain)
     _distill_jobs[job_id] = job
     _distill_buses[job_id] = bus
     _tasks[job_id] = asyncio.create_task(_run_distill_guarded(job_id))
@@ -1214,6 +1224,31 @@ class RuntimeInputPayload(BaseModel):
     skip_outline_review: bool | None = None
     skip_body_review: bool | None = None
     batch_size: int | None = None
+    outline_mode: str | None = None   # ai / adopt
+
+
+class MaterialPayload(BaseModel):
+    """挂载素材的请求体。
+
+    job_id 传蒸馏任务 id 或输出目录名都行（_resolve_distill_folder 两种都认）。
+    keys 为 None 表示全挂，[] 表示一个都不挂（等价于清空但保留来源信息）。
+    """
+    job_id: str = ""
+    keys: list[str] | None = None
+    title: str = ""
+    # True = 只动 keys 里这几块，其余原样保留（补挂 / 单块刷新）
+    # False = keys 是完整目标状态，没勾的会被删掉（界面勾选框）
+    merge: bool = False
+
+
+class AdaptPayload(BaseModel):
+    """改编请求：用户的修改意见 + 目标规模。
+
+    opinions 是最高优先级 —— 那是作者原话，不是「建议」。
+    """
+    opinions: str = ""
+    chapters: int = 0
+    words_per_chapter: int = 0
 
 
 class ReferencePayload(BaseModel):
@@ -1225,8 +1260,12 @@ class ChapterEditPayload(BaseModel):
     body: str
 
 
-@app.post("/api/run")
-async def start_workflow(payload: RunPayload) -> JSONResponse:
+def _create_project(payload: RunPayload) -> NovelWorkflow:
+    """建一个「停着」的项目：落目录、落状态，但不开跑。
+
+    为什么要拆出这一步：取材、改编这些事都发生在「开跑之前」，
+    以前必须先开跑才有项目目录，它们根本没地方落。
+    """
     workflow_id = uuid.uuid4().hex[:12]
     novel_input = NovelInput.from_dict(payload.input)
     if payload.settings:
@@ -1247,6 +1286,48 @@ async def start_workflow(payload: RunPayload) -> JSONResponse:
             print(f"设定卡片跳过（{card.get('title')!r}）：{exc}")
     _workflows[workflow_id] = wf
     _workflow_buses[workflow_id] = bus
+    return wf
+
+
+@app.post("/api/prepare")
+async def prepare_workflow(payload: RunPayload) -> JSONResponse:
+    """只建项目、不开跑。取材 / 改编要用到这个壳子。"""
+    wf = _create_project(payload)
+    return JSONResponse({
+        "workflow_id": wf.id,
+        "input": asdict(wf.input),
+        "material": material.status(wf.output_dir),
+    })
+
+
+@app.post("/api/run")
+async def start_workflow(payload: RunPayload) -> JSONResponse:
+    wf = _create_project(payload)
+    _workflow_tasks[wf.id] = asyncio.create_task(wf.run())
+    return JSONResponse({"workflow_id": wf.id})
+
+
+@app.post("/api/workflows/{workflow_id}/start")
+async def start_prepared(workflow_id: str, payload: RunPayload) -> JSONResponse:
+    """在「已经建好但没跑」的项目上开跑（取材 / 改编之后走这条路）。"""
+    wf = _workflows.get(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="工作流不存在")
+    if wf.status not in ("pending", "error"):
+        raise HTTPException(status_code=400, detail=f"这个项目已经在跑了（{wf.status}），不能重复启动")
+    task = _workflow_tasks.get(workflow_id)
+    if task is not None and not task.done():
+        raise HTTPException(status_code=400, detail="这个项目已经在跑了")
+    if payload.input:
+        wf.apply_input(payload.input)
+    for card in (payload.cards or []):
+        try:
+            wf.add_card(str(card.get("kind", "character")), str(card.get("title", "")), str(card.get("body", "")))
+        except ValueError as exc:
+            print(f"设定卡片跳过（{card.get('title')!r}）：{exc}")
+    wf.status = "pending"
+    wf.error_message = ""
+    wf._save_state()
     _workflow_tasks[workflow_id] = asyncio.create_task(wf.run())
     return JSONResponse({"workflow_id": workflow_id})
 
@@ -1759,6 +1840,139 @@ def set_reference(workflow_id: str, payload: ReferencePayload) -> JSONResponse:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     wf._save_state()
     return JSONResponse({"ok": True, "reference_name": wf.reference_name, "reference_path": wf.reference_path})
+
+# ---------------------------------------------------------------- 素材箱（取材）
+# 素材是「复制」进项目目录的，不是引用：挂完以后把蒸馏任务删了，这本书照样能写。
+@app.get("/api/workflows/{workflow_id}/material")
+def get_material(workflow_id: str) -> JSONResponse:
+    """本项目素材箱的现状：哪几块挂了、多少字、有没有被手改、有什么告警。"""
+    wf = _workflows.get(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="工作流不存在")
+    idx = material.load_index(wf.output_dir)
+    return JSONResponse({
+        "blocks": material.status(wf.output_dir),
+        "source": idx.get("source") or {},
+        "mounted_at": idx.get("mounted_at", ""),
+    })
+
+
+@app.post("/api/workflows/{workflow_id}/material")
+def mount_material(workflow_id: str, payload: MaterialPayload) -> JSONResponse:
+    """把一份蒸馏产物的若干块复制进本项目素材箱。"""
+    wf = _workflows.get(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="工作流不存在")
+    if not payload.job_id:
+        raise HTTPException(status_code=400, detail="请先选择一份蒸馏产物")
+    folder = _resolve_distill_folder(payload.job_id)
+    if not folder:
+        raise HTTPException(status_code=404, detail="找不到这份蒸馏产物")
+    try:
+        idx = material.mount(wf.output_dir, folder, keys=payload.keys,
+                             job_id=payload.job_id, title=payload.title,
+                             merge=payload.merge)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    wf._save_state()
+    return JSONResponse({
+        "ok": True,
+        "blocks": material.status(wf.output_dir),
+        "source": idx.get("source") or {},
+        "overwritten": idx.get("overwritten") or [],
+        "ignored": idx.get("ignored") or [],
+    })
+
+
+@app.delete("/api/workflows/{workflow_id}/material")
+def clear_material(workflow_id: str) -> JSONResponse:
+    wf = _workflows.get(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="工作流不存在")
+    material.clear(wf.output_dir)
+    wf._save_state()
+    return JSONResponse({"ok": True, "blocks": material.status(wf.output_dir)})
+
+
+@app.delete("/api/workflows/{workflow_id}/material/{key}")
+def unmount_material(workflow_id: str, key: str) -> JSONResponse:
+    wf = _workflows.get(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="工作流不存在")
+    material.unmount(wf.output_dir, key)
+    wf._save_state()
+    return JSONResponse({"ok": True, "blocks": material.status(wf.output_dir)})
+
+
+@app.get("/api/workflows/{workflow_id}/material/{key}")
+def read_material_block(workflow_id: str, key: str) -> JSONResponse:
+    """读一块的全文，给界面上的「看一眼 / 手改」用。"""
+    wf = _workflows.get(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="工作流不存在")
+    text = material.read_block(wf.output_dir, key)
+    if not text:
+        raise HTTPException(status_code=404, detail="这一块还没挂载")
+    return JSONResponse({"key": key, "content": text, "chars": len(text)})
+
+
+@app.get("/api/distill/{job_id}/parts")
+def get_distill_parts(job_id: str) -> JSONResponse:
+    """看一份蒸馏产物能拆出哪几块（给「取材」界面的复选框用）。
+
+    不缓存：读七个 md 文件而已，比缓存失效的 bug 便宜。
+    """
+    folder = _resolve_distill_folder(job_id)
+    if not folder:
+        raise HTTPException(status_code=404, detail="蒸馏任务不存在")
+    built = parts_mod.build_parts(folder)
+    return JSONResponse({"job_id": job_id, "blocks": [p.to_dict() for p in built]})
+
+
+# ---------------------------------------------------------------- 改编
+@app.get("/api/workflows/{workflow_id}/adapt")
+def get_adapt_plan(workflow_id: str) -> JSONResponse:
+    """读上一次的改编方案（没有就返回 plan: null，不是 404 —— 界面好处理）。"""
+    wf = _workflows.get(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="工作流不存在")
+    return JSONResponse({"plan": adapt.load_plan(wf.output_dir)})
+
+
+@app.post("/api/workflows/{workflow_id}/adapt")
+async def run_adapt(workflow_id: str, payload: AdaptPayload) -> JSONResponse:
+    """把「参考书 + 我的修改意见」变成一份新书方案（不落地，先给人核对）。"""
+    wf = _workflows.get(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="工作流不存在")
+    if not payload.opinions.strip():
+        raise HTTPException(status_code=400, detail="请先写下你想怎么改（哪怕一句话也行）")
+    try:
+        plan = await adapt.run_adapt(
+            wf, payload.opinions,
+            payload.chapters or wf.input.chapters,
+            payload.words_per_chapter or wf.input.words_per_chapter)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:                      # 网关 / 模型问题
+        raise HTTPException(status_code=502, detail=f"改编失败：{exc}") from exc
+    return JSONResponse({"ok": True, "plan": plan})
+
+
+@app.post("/api/workflows/{workflow_id}/adapt/apply")
+def apply_adapt_plan(workflow_id: str) -> JSONResponse:
+    """把方案落地：素材换成新的、基本信息表填好。"""
+    wf = _workflows.get(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="工作流不存在")
+    try:
+        result = adapt.apply_plan(wf)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse({"ok": True, **{k: v for k, v in result.items() if k != "plan"},
+                         "blocks": material.status(wf.output_dir),
+                         "input": asdict(wf.input)})
+
 
 
 @app.get("/api/workflows/{workflow_id}/stream")

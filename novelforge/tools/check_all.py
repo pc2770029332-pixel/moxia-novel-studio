@@ -16,10 +16,12 @@ ROOT = Path(__file__).resolve().parent.parent
 TOOLS = Path(__file__).resolve().parent
 PY = sys.executable
 def _find_node() -> str:
-    """找一个能用的 node：先看环境变量，再找 PATH。
+    """找一个能用的 node：环境变量 → PATH → 常见安装路径 → WorkBuddy 托管目录。
 
-    以前写死了 ~/.workbuddy-ai 下的 node 路径，那个目录一旦被清理，
-    前端自检就被静默跳过 —— 跳过比失败更糟，因为没人会发现它没跑。
+    以前写死了 ~/.workbuddy-ai 下的具体版本号（22.22.2），托管 node 一升级
+    （实际已到 22.23.4）就找不到，而主循环又把「找不到」当「跳过」——
+    前端自检被静默跳过，跑完还显示全绿。这种「看起来通过了其实没跑」
+    比直接失败更危险，所以现在找不到算失败。
     """
     import os
     import shutil
@@ -33,6 +35,12 @@ def _find_node() -> str:
     for cand in ("/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"):
         if Path(cand).exists():
             return cand
+    base = Path.home() / ".workbuddy-ai/binaries/node/versions"
+    if base.exists():
+        cands = sorted((d / "bin/node" for d in base.iterdir() if (d / "bin/node").exists()),
+                       key=lambda x: x.parent.parent.name, reverse=True)
+        if cands:
+            return str(cands[0])
     return ""
 
 
@@ -49,6 +57,11 @@ STEPS = [
     ("扫榜解析测试", [PY, str(TOOLS / "test_market_scan.py")]),
     ("中途接手测试", [PY, str(TOOLS / "test_import_book.py")]),
     ("封面测试", [PY, str(TOOLS / "test_cover.py")]),
+    ("文风统计单元测试", [PY, str(TOOLS / "test_style_stats.py")]),
+    ("素材块拆分测试", [PY, str(TOOLS / "test_parts.py")]),
+    ("项目素材箱测试", [PY, str(TOOLS / "test_material.py")]),
+    ("项目隔离测试（抓提示词）", [PY, str(TOOLS / "test_isolation.py")]),
+    ("改编环节测试", [PY, str(TOOLS / "test_adapt.py")]),
     ("前端页面脚本自检", [NODE, str(TOOLS / "check_pages.js")]),
 ]
 
@@ -59,10 +72,15 @@ def main() -> int:
     for name, cmd in STEPS:
         print(f"\n▶ {name}")
         print("-" * 60)
+        if not cmd[0]:
+            failed.append(name)
+            print("  ❌ 找不到 node，前端自检没能跑（按失败计，不再静默跳过）")
+            continue
         try:
             r = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True)
         except FileNotFoundError as exc:
-            print(f"  ⚠️  跳过（找不到 {cmd[0]}）：{exc}")
+            failed.append(name)
+            print(f"  ❌ 找不到 {cmd[0]}，这一项没能跑（按失败计）：{exc}")
             continue
         out = (r.stdout or "") + (r.stderr or "")
         if r.returncode != 0:

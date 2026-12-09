@@ -58,12 +58,20 @@ def _build_defaults() -> dict[str, dict[str, dict[str, str]]]:
             "continuity":      {"system": _c.CONTINUITY_SYSTEM,      "user": _c.CONTINUITY_USER},
             "archiver":        {"system": _c.ARCHIVER_SYSTEM,        "user": _c.ARCHIVER_USER},
             "review":          {"system": _c.REVIEW_SYSTEM,          "user": _c.REVIEW_USER},
+            # 改编三连：把参考书改成自己的书。拆三步是因为一次产出太多必被截断。
+            "adapt_plan":      {"system": _c.ADAPT_PLAN_SYSTEM,      "user": _c.ADAPT_PLAN_USER},
+            "adapt_setting":   {"system": _c.ADAPT_SETTING_SYSTEM,   "user": _c.ADAPT_SETTING_USER},
+            "adapt_structure": {"system": _c.ADAPT_STRUCTURE_SYSTEM, "user": _c.ADAPT_STRUCTURE_USER},
         },
         "distill": {
             "extract":  {"system": _d.EXTRACT_SYSTEM,  "user": _d.EXTRACT_USER},
             "merge":    {"system": _d.MERGE_SYSTEM,    "user": _d.MERGE_USER},
             "finalize": {"system": _d.FINALIZE_SYSTEM, "user": _d.FINALIZE_USER},
             "overview": {"system": _d.FINALIZE_SYSTEM, "user": _d.OVERVIEW_USER},
+            "digest_cast":  {"system": _d.DIGEST_CAST_SYSTEM,  "user": _d.DIGEST_CAST_USER},
+            "digest_world": {"system": _d.DIGEST_WORLD_SYSTEM, "user": _d.DIGEST_WORLD_USER},
+            "chapter_outline": {"system": _d.CHAPTER_OUTLINE_SYSTEM, "user": _d.CHAPTER_OUTLINE_USER},
+            "style":    {"system": _d.STYLE_SYSTEM,    "user": _d.STYLE_USER},
         },
     }
 
@@ -81,12 +89,19 @@ LABELS: dict[str, dict[str, str]] = {
         "continuity": "连续性记忆",
         "archiver": "作品归档",
         "review": "机器审稿",
+        "adapt_plan": "改编·方案",
+        "adapt_setting": "改编·设定人物",
+        "adapt_structure": "改编·主线结构",
     },
     "distill": {
         "extract": "逐块抽取",
         "merge": "滚动合并",
         "finalize": "卡片成稿",
         "overview": "总览导读",
+        "digest_cast": "总纲·人物篇",
+        "digest_world": "总纲·世界篇",
+        "chapter_outline": "章节细纲",
+        "style": "文风档案",
     },
 }
 
@@ -117,12 +132,19 @@ VARS: dict[str, dict[str, list[str]]] = {
                             "background", "outline", "chapter_previews"],
         "review":          ["angle", "title", "chapter_no", "words_per_chapter", "actual_chars",
                             "chapter_outline", "body", "machine_notes"],
+        "adapt_plan":      ["opinions", "chapters", "words_per_chapter", "total_words", "material"],
+        "adapt_setting":   ["title", "plan", "setting", "cast", "skin"],
+        "adapt_structure": ["title", "chapters", "words_per_chapter", "plan", "structure", "skin"],
     },
     "distill": {
         "extract":  ["title", "depth", "marker", "chunk"],
         "merge":    ["state", "batch"],
         "finalize": ["category", "title", "content"],
         "overview": ["title", "depth", "n_chars", "n_events", "n_world", "n_themes", "preview"],
+        "digest_cast":  ["title", "n_chars", "n_events", "characters", "events"],
+        "digest_world": ["title", "n_world", "n_events", "world", "events"],
+        "chapter_outline": ["title", "count", "start_no", "cast", "chapters_text"],
+        "style":    ["title", "stats", "constraints", "samples"],
     },
 }
 

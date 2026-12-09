@@ -1,11 +1,19 @@
-"""知识蒸馏引擎：一本书（长文本）→ 结构化知识卡片。
+"""知识蒸馏引擎：一本书（长文本）→ 结构化知识卡片 + 全书总纲 + 章节细纲 + 文风档案。
 
-流程：
+流程（七步，每步落一份文档，前一步失败不影响后一步尽量出东西）：
     1. 分块（优先按章，否则滑窗）
     2. 逐块抽取结构化信息（LLM, json_mode）
     3. 滚动合并（去重/整合，low 档走确定性合并，medium/high 走 LLM 合并）
-    4. 终稿：世界观设定.md / 人物卡.md / 情节脉络.md / 蒸馏总览.md + distillation.json
+    4. 卡片：世界观设定.md / 人物卡.md / 情节脉络.md
+    5. 全书总纲.md —— 把零散卡片压成主干（主要人物/世界观/主线结构/换皮指南）
+    6. 章节细纲.md —— 逐章「软骨架 + 表层」两摞，供换皮改写
+    7. 文风档案.md —— 先跑量化统计（0 token），再让模型做 12 维分析（必须附原文例句）
+另外出两份确定性产物（不调模型）：黄金三章体检.md / 节奏与情绪模块.md
 全部产物写入 <数据目录>/蒸馏/<书名>/。
+
+★ 两个「分步」的用意（改之前先读）：
+  - 每完成一份文档就 ``_emit("file")``，前端立刻能看到，不必等整本书跑完；
+  - 章节细纲按批落盘，跑到一半崩了，已生成的那几十章还在文件里。
 """
 from __future__ import annotations
 
@@ -21,6 +29,7 @@ from ..llm_client import LLMClient, LLMConfig
 # 同 creation/engine.py：常量在 ./prompts.py，运行时统一走 prompt_store
 # （用户在提示词页改过的内容在那儿，改完即时生效）。
 from .. import prompt_store as prompts
+from . import style_stats
 
 _CHAPTER_RE = re.compile(
     r"(?m)^(?:\s*#{1,3}\s*)?(?:第\s*[一二三四五六七八九十百千0-9]+\s*[章卷部篇集回]|"
@@ -132,6 +141,10 @@ class DistillState:
     events: list[dict[str, Any]] = field(default_factory=list)
     world: list[str] = field(default_factory=list)
     themes: list[str] = field(default_factory=list)
+    # 章节细纲与文风档案不参与「逐块合并」——它们各自有独立的生成阶段，
+    # 放在同一个 state 里只是为了最后一起写进 distillation.json（方便后续创作端读取）。
+    chapter_outlines: list[dict[str, Any]] = field(default_factory=list)
+    style_profile: dict[str, Any] = field(default_factory=dict)
 
     def merge_extract(self, ex: dict[str, Any]) -> None:
         """确定性合并单块抽取结果（low 档与 LLM 合并失败时的兜底）。"""
@@ -160,17 +173,25 @@ class DistillState:
             events=list(d.get("events") or []),
             world=list(d.get("world") or []),
             themes=list(d.get("themes") or []),
+            # 老版本的 distillation.json 没有这两个键，必须给默认值，
+            # 否则「LLM 合并」那一步会拿空 list 覆盖掉已经生成的细纲。
+            chapter_outlines=list(d.get("chapter_outlines") or []),
+            style_profile=dict(d.get("style_profile") or {}),
         )
 
 
 class DistillJob:
     def __init__(self, job_id: str, title: str, text: str, depth: str,
                  settings: dict[str, dict[str, Any]], output_dir: Path,
-                 event_queue: asyncio.Queue | None = None, on_event: Callable | None = None) -> None:
+                 event_queue: asyncio.Queue | None = None, on_event: Callable | None = None,
+                 outline_grain: int = 1) -> None:
         self.id = job_id
         self.title = title
         self.text = text
         self.depth = depth if depth in ("low", "medium", "high") else "medium"
+        # 细纲粒度：1 = 每章一条，3 = 三章合一条，0 = 不生成。
+        # 只接受这三个值，别的值一律按 1 处理（前端传错字符串不该让整本书白跑）。
+        self.outline_grain = outline_grain if outline_grain in (0, 1, 3) else 1
         self.settings = settings
         self.output_dir = Path(output_dir)
         self.event_queue = event_queue
@@ -201,7 +222,24 @@ class DistillJob:
         path = self.output_dir / name
         path.write_text(content, encoding="utf-8")
         info = {"name": name, "rel": name, "size": path.stat().st_size}
-        self.files.append(info)
+        # 同名文件重写（章节细纲分批落盘会重复写）时更新而不是重复追加
+        for i, f in enumerate(self.files):
+            if f["name"] == name:
+                self.files[i] = info
+                break
+        else:
+            self.files.append(info)
+        return info
+
+    async def _write_and_notify(self, name: str, content: str) -> dict[str, Any]:
+        """写文件 + 立刻通知前端刷新产物区。
+
+        为什么单独包一层：跑一本 300 章的书要十几分钟，如果只在 done 时刷新，
+        用户全程只看到一条进度条，不知道已经出了什么。每份文档落地就推一次，
+        他能边跑边看，发现不对可以立刻取消，省掉后面十几分钟的钱。
+        """
+        info = self._write(name, content)
+        await self._emit("file", {**info, "message": f"已产出 {name}"})
         return info
 
     def _save_meta(self) -> None:
@@ -209,6 +247,7 @@ class DistillJob:
         # 出错原因 / 完成时间 / 进度永远为空。
         meta = {
             "id": self.id, "title": self.title, "depth": self.depth,
+            "outline_grain": self.outline_grain,
             "created_at": self.created_at, "finished_at": self.finished_at,
             "status": self.status, "error_message": self.error_message,
             "total_chunks": self.total_chunks, "processed_chunks": self.processed_chunks,
@@ -244,12 +283,15 @@ class DistillJob:
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id, "title": self.title, "depth": self.depth, "status": self.status,
+            "outline_grain": self.outline_grain,
             "error_message": self.error_message, "created_at": self.created_at, "finished_at": self.finished_at,
             "total_chunks": self.total_chunks, "processed_chunks": self.processed_chunks,
             "current_phase": self.current_phase, "files": self.files,
             "output_dir": str(self.output_dir),
             "stats": {"characters": len(self.state.characters), "events": len(self.state.events),
-                      "world": len(self.state.world), "themes": len(self.state.themes)},
+                      "world": len(self.state.world), "themes": len(self.state.themes),
+                      "chapter_outlines": len(self.state.chapter_outlines),
+                      "style": 1 if self.state.style_profile else 0},
         }
 
     # ---------- 抽取 ----------
@@ -360,13 +402,21 @@ class DistillJob:
     async def _render_overview(self) -> str:
         stats = self.to_dict()["stats"]
         preview = "\n".join(f"- {e.get('summary','')}" for e in self.state.events[:8])
+        file_list = [
+            "- `全书总纲.md` —— 主要人物 / 世界观 / 主线结构 / 换皮指南（先看这份）",
+            "- `章节细纲.md` —— 逐章软骨架 + 表层，换皮改写照着换",
+            "- `文风档案.md` —— 12 维写法分析 + 量化数字 + 给主笔的硬约束",
+            "- `黄金三章体检.md` / `节奏与情绪模块.md` —— 确定性指标，不花模型钱",
+            "- `人物卡.md` / `世界观设定.md` / `情节脉络.md` —— 全量清单，查细节用",
+        ]
         if self.depth == "low":
             return (
                 f"# 《{self.title}》· 蒸馏总览\n\n"
                 f"- 蒸馏深度：{self.depth}\n"
-                f"- 人物 {stats['characters']} 位、情节节点 {stats['events']} 个、世界观线索 {stats['world']} 条、主题 {stats['themes']} 条\n"
+                f"- 人物 {stats['characters']} 位、情节节点 {stats['events']} 个、"
+                f"世界观线索 {stats['world']} 条、章节细纲 {stats['chapter_outlines']} 条\n"
                 f"- 分块数：{self.total_chunks}\n\n"
-                f"下方三份文档可直接作为创作素材：\n- 世界观设定.md\n- 人物卡.md\n- 情节脉络.md\n"
+                f"本次产出：\n" + "\n".join(file_list) + "\n"
             )
         messages = [
             {"role": "system", "content": prompts.system("overview", "distill")},
@@ -380,7 +430,8 @@ class DistillJob:
             body = await self.llm.chat(self._cfg(), messages, role="distiller")
         except Exception:
             body = f"本书已蒸馏出 {stats['characters']} 位人物、{stats['events']} 个情节节点，可直接复用下方卡片。"
-        return f"# 《{self.title}》· 蒸馏总览\n\n{body.strip()}\n"
+        return (f"# 《{self.title}》· 蒸馏总览\n\n{body.strip()}\n\n"
+                f"## 本次产出\n\n" + "\n".join(file_list) + "\n")
 
     # ---------- R3 新增：黄金三章体检 / 节奏情绪模块 / 文风切片 ----------
     def _chapter_texts(self) -> list[tuple[str, str]]:
@@ -476,33 +527,6 @@ class DistillJob:
             lines += ["", f"软钩占比：{soft}/{len(rows)} 章" + ("（偏低留存风险）" if soft / len(rows) > 0.3 else "")]
         return "\n".join(lines) + "\n"
 
-    def _render_style_slice(self) -> str:
-        """文风切片：用 tools/style_card.py 的统计口径对原文出指标摘要。
-
-        这里只出「切片」（指标+示例句），完整 style-card 用 tools/style_card.py 生成——
-        蒸馏产物目录是只读素材，作品目录才是卡的家。
-        """
-        import sys as _sys
-        tools_dir = Path(__file__).resolve().parent.parent.parent / "tools"
-        if str(tools_dir) not in _sys.path:
-            _sys.path.insert(0, str(tools_dir))
-        try:
-            from style_card import _stats, _exemplars  # type: ignore
-        except Exception:
-            return ""
-        st = _stats(self.text)
-        if st["chars"] < 800:
-            return ""
-        lines = [f"# 《{self.title}》· 文风切片", "",
-                 f"> 样本 {st['chars']} 字。想生成完整风格卡：`python tools/style_card.py --samples 蒸馏目录/source.md --out 作品目录/style-card.md`", "",
-                 f"- 平均句长 {st['avg_len']} 字；短句（≤8字）占 {round(st['short_ratio']*100)}%；长句（≥40字）占 {round(st['long_ratio']*100)}%",
-                 f"- 对话占比 {round(st['dialogue_ratio']*100)}%；平均段长 {st['avg_para_len']} 字",
-                 f"- 四字块密度 {st['four_char_per_1k']}/千字",
-                 "- 标点习惯：" + "，".join(f"{k} {v}/千字" for k, v in st["punct_per_1k"].items() if v),
-                 "- 高频二元组：" + ("、".join(f"{w}×{c}" for w, c in st["top_bigrams"][:12]) or "（样本太短）"),
-                 "", "## 示例句", *(_exemplars(st) or ["（样本太短，抽不出示例）"])]
-        return "\n".join(lines) + "\n"
-
     async def _finalize_category(self, category: str, content: str) -> str:
         if self.depth != "high":
             return content
@@ -517,6 +541,360 @@ class DistillJob:
             return out.strip() + "\n"
         except Exception:
             return content
+
+    # ---------- 单次调用的统一重试 ----------
+    async def _chat_retry(self, messages: list[dict[str, str]], *,
+                          json_mode: bool = False, tries: int = 3) -> str:
+        """带退避的单次 LLM 调用。
+
+        实测第三方网关会毫无征兆地回 502（"Upstream service temporarily unavailable"），
+        隔几秒重发就正常。总纲、文风这类「只调一次」的环节一旦撞上就直接缺一份产物，
+        而且整本书仍然显示「完成」——用户以为齐了，其实少了一份。
+        """
+        last: Exception | None = None
+        for i in range(tries):
+            try:
+                return await self.llm.chat(self._cfg(), messages, json_mode=json_mode, role="distiller")
+            except Exception as exc:
+                last = exc
+                if i < tries - 1:
+                    await asyncio.sleep(2 + i * 4)   # 2s → 6s
+        raise last or RuntimeError("调用失败")
+
+    # ---------- 第二阶段：全书总纲 ----------
+    def _digest_inputs(self) -> tuple[str, str, str]:
+        """把 state 压成「够模型看、又不爆上下文」的三段文本。
+
+        人物卡和情节脉络是给**人**看的全量清单，几百上千条。直接塞进总纲提示词
+        有两个问题：一是可能超出上下文，二是模型会被边角料带偏，写出一份「什么都有
+        但什么都没说清」的总纲。所以这里按「戏份」排序后截断。
+        """
+        # 人物按「关键言行条数 + 特征条数」排，戏份重的在前
+        chars = sorted(
+            self.state.characters.values(),
+            key=lambda c: (len(c.get("events") or []) + len(c.get("traits") or [])),
+            reverse=True,
+        )[:60]
+        char_lines = []
+        for c in chars:
+            traits = "、".join((c.get("traits") or [])[:6]) or "—"
+            evs = "；".join((c.get("events") or [])[:5]) or "—"
+            char_lines.append(f"- {c.get('name','')}（{c.get('role','') or '身份未明'}）"
+                              f"｜特征：{traits}｜关键言行：{evs}")
+        world_lines = [f"- {w}" for w in self.state.world[:200]] or ["（无）"]
+        ev_lines = []
+        for e in self.state.events[:500]:
+            who = "、".join(e.get("characters") or [])
+            marker = e.get("marker") or ""
+            ev_lines.append(f"- [{marker}] {e.get('summary','')}"
+                            + (f"（{who}）" if who else "")
+                            + (f" → {e.get('significance','')}" if e.get("significance") else ""))
+        return ("\n".join(char_lines) or "（无）",
+                "\n".join(world_lines),
+                "\n".join(ev_lines) or "（无）")
+
+    # 总纲被拆成两段调用的原因（实测踩过）：
+    # 原来一个提示词要 7 节（内核/人物/世界观/主线/冲突/情绪/换皮），模型写到
+    # 「三、世界观」就停了 —— 输出 9487 字节，四~七节全丢。而「换皮指南」恰恰
+    # 是后面改编环节唯一能用的那节。宁可多调一次，也不能少半份产物。
+    DIGEST_CAST_SECTIONS = ("故事内核", "主要人物")
+    DIGEST_WORLD_SECTIONS = ("世界观", "主线结构", "核心冲突", "情绪供给清单", "换皮指南")
+
+    @staticmethod
+    def _missing_sections(body: str, wanted: tuple[str, ...]) -> list[str]:
+        """按小节标题核对，返回缺的那几节。
+
+        只认 `## …节名…` 这种二级标题，且节名允许带序号前缀（一、二、…）。
+        模型偶尔把 `## 三、世界观` 写成 `## 三. 世界观` 或 `### 世界观`，
+        所以这里按「二级或三级标题里出现该节名」放宽匹配，避免误报缺失
+        又白跑一次调用。
+        """
+        heads = re.findall(r"^#{2,3}\s*(.+)$", body or "", flags=re.MULTILINE)
+        return [s for s in wanted if not any(s in h for h in heads)]
+
+    async def _run_digest(self) -> None:
+        chars_md, world_md, events_md = self._digest_inputs()
+        base = dict(
+            title=self.title,
+            n_chars=len(self.state.characters),
+            n_events=len(self.state.events),
+            n_world=len(self.state.world),
+            characters=chars_md, world=world_md, events=events_md,
+        )
+
+        parts: list[str] = []
+        for step, sections in (("digest_cast", self.DIGEST_CAST_SECTIONS),
+                               ("digest_world", self.DIGEST_WORLD_SECTIONS)):
+            try:
+                body = await self._chat_retry([
+                    {"role": "system", "content": prompts.system(step, "distill")},
+                    {"role": "user", "content": prompts.user(step, "distill", **base)},
+                ])
+                body = (body or "").strip()
+                if not body:
+                    raise ValueError("模型返回为空")
+                missing = self._missing_sections(body, sections)
+                if missing:
+                    # 只补一次。再缺就是提示词或模型的问题，硬追下去只会一直烧钱。
+                    await self._emit("warn", {"message":
+                        f"总纲「{step}」少了 {len(missing)} 节（{'、'.join(missing)}），正在补请求…"})
+                    retry = await self._chat_retry([
+                        {"role": "system", "content": prompts.system(step, "distill")},
+                        {"role": "user", "content": prompts.user(step, "distill", **base)
+                            + f"\n\n===== 上次漏了这几节：{'、'.join(missing)} =====\n"
+                              "请重新输出**完整**内容，不要只补缺的部分，也不要解释。"},
+                    ])
+                    retry = (retry or "").strip()
+                    still = self._missing_sections(retry, sections)
+                    # 重试版更全就用重试版；否则保留原版（有总比没有强）
+                    if retry and len(still) < len(missing):
+                        body, missing = retry, still
+                    if missing:
+                        await self._emit("warn", {"message":
+                            f"总纲「{step}」仍然缺 {'、'.join(missing)}，其余部分照常保存。"})
+                parts.append(body)
+            except Exception as exc:
+                # 总纲失败不该让整本书失败：前面三份卡片已经写好了，用户照样能用
+                await self._emit("warn", {"message":
+                    f"总纲「{step}」生成失败（{exc}），已跳过这一篇，卡片不受影响。"})
+
+        if not parts:
+            return
+        md = f"# 《{self.title}》· 全书总纲\n\n" + "\n\n".join(parts) + "\n"
+        await self._write_and_notify("全书总纲.md", md)
+
+    # ---------- 第三阶段：章节细纲 ----------
+    def _cast_names(self, limit: int = 15) -> str:
+        """主要人物名单，塞进每次细纲调用，防止同一个人在前后章被写成两个名字。"""
+        chars = sorted(self.state.characters.values(),
+                       key=lambda c: len(c.get("events") or []), reverse=True)[:limit]
+        return "、".join(f"{c.get('name','')}（{c.get('role','') or '身份未明'}）"
+                         for c in chars if c.get("name")) or "（素材未提供，按正文判断）"
+
+    @staticmethod
+    def _clip_for_outline(body: str, limit: int = 6000) -> str:
+        """单章超长时保留头尾、掐掉中段。
+
+        细纲最需要的是「怎么开场」和「怎么收尾」（钩子就在结尾），中段可以概括。
+        直接硬截前 6000 字会把钩子切掉，写出来的细纲全是「平淡推进」。
+        """
+        if len(body) <= limit:
+            return body
+        head = int(limit * 0.6)
+        tail = limit - head - 20
+        return body[:head] + "\n……（中段省略）……\n" + body[-tail:]
+
+    def _render_outlines(self) -> str:
+        rows = self.state.chapter_outlines
+        ok = [r for r in rows if not r.get("error")]
+        failed = [r for r in rows if r.get("error")]
+
+        lines = [f"# 《{self.title}》· 章节细纲", ""]
+        lines.append(f"> 粒度：{'每章一条' if self.outline_grain == 1 else f'每 {self.outline_grain} 章一条'}"
+                     f" ｜ 已生成 {len(ok)} 条"
+                     + (f" ｜ {len(failed)} 条失败" if failed else ""))
+        lines.append(">")
+        lines.append("> **怎么用**：`起承转合 / 情绪 / 钩子 / 冲突` 是软骨架，换皮时**保留**；"
+                     "`时间地点 / 人名 / 换皮项` 是表层，换皮时**必须替换**。")
+        lines.append("")
+
+        # 功能分布：一眼看出这本书是爽点驱动还是铺垫驱动
+        from collections import Counter
+        funcs = Counter((r.get("function") or "未标注") for r in ok)
+        if funcs:
+            lines.append("## 本章功能分布")
+            lines.append("")
+            lines.append("｜".join(f"{k} {v}" for k, v in funcs.most_common()))
+            lines.append("")
+
+        for r in rows:
+            if r.get("error"):
+                lines.append(f"### 第 {r.get('no','?')} 章（生成失败：{r['error']}）")
+                lines.append("")
+                continue
+            lines.append(f"### 第 {r.get('no','?')} 章 · {r.get('title','')}")
+            lines.append("")
+            if r.get("function"):
+                lines.append(f"- **本章功能**：{r['function']}")
+            if r.get("time_place"):
+                lines.append(f"- **时间地点**：{r['time_place']}")
+            if r.get("cast"):
+                lines.append(f"- **出场**：{'、'.join(r['cast'])}")
+            if r.get("conflict"):
+                lines.append(f"- **核心冲突**：{r['conflict']}")
+            beats = r.get("beats") or []
+            if beats:
+                lines.append("- **起承转合**：")
+                for b in beats:
+                    lines.append(f"  - {b}")
+            if r.get("emotion"):
+                lines.append(f"- **情绪曲线**：{r['emotion']}")
+            if r.get("hook"):
+                lines.append(f"- **结尾钩子**：{r['hook']}")
+            skins = r.get("skins") or []
+            if skins:
+                lines.append(f"- **换皮项**：{'、'.join(skins)}")
+            for ln in (r.get("lines") or [])[:2]:
+                lines.append(f"- **原句**：「{ln}」")
+            lines.append("")
+        return "\n".join(lines) + "\n"
+
+    async def _outline_group(self, group: list[tuple[str, str]], start_no: int,
+                             cast: str) -> list[dict[str, Any]]:
+        count = len(group)
+        body = "\n\n".join(
+            f"【第 {start_no + i} 章｜{marker}】\n{self._clip_for_outline(content)}"
+            for i, (marker, content) in enumerate(group)
+        )
+        try:
+            raw = await self.llm.chat(self._cfg(), [
+                {"role": "system", "content": prompts.system("chapter_outline", "distill")},
+                {"role": "user", "content": prompts.user("chapter_outline", "distill",
+                    title=self.title, count=count, start_no=start_no,
+                    cast=cast, chapters_text=body)},
+            ], json_mode=True, role="distiller")
+            data = _loads_loose(raw)
+            rows = data.get("chapters") if isinstance(data, dict) else None
+            if not isinstance(rows, list) or not rows:
+                raise ValueError("返回里没有 chapters 数组")
+        except Exception as exc:
+            # 一组失败只影响这一组：其余章照常生成，用户能看到哪几章缺
+            return [{"no": start_no + i, "error": str(exc)[:120]} for i in range(count)]
+
+        out: list[dict[str, Any]] = []
+        for i in range(count):
+            row = rows[i] if i < len(rows) and isinstance(rows[i], dict) else {}
+            row = dict(row)
+            # 章号以我们的切分为准，不信模型自己数的（它经常从 1 重新编号）
+            row["no"] = start_no + i
+            out.append(row)
+        return out
+
+    async def _outline_group_retry(self, group: list[tuple[str, str]], start_no: int,
+                                   cast: str) -> list[dict[str, Any]]:
+        """带退避重试的细纲调用。
+
+        为什么要重试：实测第三方网关在连续几次调用后会突然回 502
+        （"Upstream service temporarily unavailable"），隔几秒再发就好了。
+        第一版没重试，6 章里 4 章直接标失败——用户钱花了，拿到的细纲缺一半。
+        这种瞬时错误不该算在用户头上。
+        """
+        rows: list[dict[str, Any]] = []
+        for attempt in range(3):
+            rows = await self._outline_group(group, start_no, cast)
+            if not any(r.get("error") for r in rows):
+                return rows
+            if attempt < 2:
+                await asyncio.sleep(3 + attempt * 5)   # 3s → 8s
+        return rows
+
+    async def _run_chapter_outlines(self, chunks: list[tuple[str, str]]) -> None:
+        grain = self.outline_grain
+        if not grain:
+            return
+        groups = [chunks[i:i + grain] for i in range(0, len(chunks), grain)]
+        total = len(groups)
+        cast = self._cast_names()
+        # 并发压到 2：实测 4 路并发时网关连续回 502，退到 2 路就稳了。
+        # 细纲本来就不是速度瓶颈（一章一次调用），稳比快重要。
+        batch_size = 2
+        by_group: dict[int, list[dict[str, Any]]] = {}
+
+        def flush() -> None:
+            rows = [r for idx in sorted(by_group) for r in by_group[idx]]
+            rows.sort(key=lambda r: r.get("no") or 0)
+            self.state.chapter_outlines = rows
+            self._write("章节细纲.md", self._render_outlines())
+
+        done = 0
+        for start in range(0, total, batch_size):
+            batch = list(range(start, min(start + batch_size, total)))
+            results = await asyncio.gather(*(
+                self._outline_group_retry(groups[i], i * grain + 1, cast) for i in batch
+            ))
+            for idx, rows in zip(batch, results):
+                by_group[idx] = rows
+            done += len(batch)
+
+            # 每批落盘一次：跑到一半崩了，前面几十章细纲还在文件里，不用重跑
+            flush()
+            await self._emit("file", {"name": "章节细纲.md", "message": f"细纲 {done}/{total} 组"})
+            await self._emit("progress", {
+                "phase": "章节细纲", "current": done, "total": total,
+                "message": f"细纲 {done}/{total} 组（共 {len(chunks)} 章）",
+            })
+
+        # 收尾补跑：重试三次仍失败的组，整轮跑完后再顺序试一遍。
+        # 网关的 502 常常是瞬时拥塞，等前面都跑完、并发降到 1 时基本都能过。
+        failed = [i for i in range(total) if any(r.get("error") for r in by_group.get(i, []))]
+        if failed:
+            await self._emit("progress", {
+                "phase": "章节细纲",
+                "message": f"补跑 {len(failed)} 组失败的细纲（并发降到 1）…",
+            })
+            for i in failed:
+                by_group[i] = await self._outline_group_retry(groups[i], i * grain + 1, cast)
+                flush()
+                await self._emit("file", {"name": "章节细纲.md", "message": f"补跑 {i + 1}/{total}"})
+
+        flush()
+        left = sum(1 for r in self.state.chapter_outlines if r.get("error"))
+        if left:
+            await self._emit("warn", {"message": f"仍有 {left} 条细纲生成失败，文件里已标注章号，可稍后重跑。"})
+
+    # ---------- 第四阶段：文风档案 ----------
+    async def _run_style(self, chunks: list[tuple[str, str]]) -> None:
+        """先算数字，再让模型按数字和采样写分析。
+
+        顺序不能反：先让模型「自由感受」再拿数字对账，它只会把数字当补丁；
+        先把数字摆在最前面，它的每一句判断都会受数字约束。
+        """
+        try:
+            stats = style_stats.compute_stats(self.text, chunks)
+            clean = style_stats.clean_text(self.text)
+            p4 = style_stats.top_phrases(clean, 4, 20, 15)
+            p2 = style_stats.top_phrases(clean, 2, 30, 60)
+            constraints = style_stats.build_style_brief(stats)
+            samples = style_stats.sample_passages(clean, 8, 1500) + style_stats.find_signature_passages(clean, 3)
+        except Exception as exc:
+            await self._emit("warn", {"message": f"文风量化统计失败（{exc}），已跳过文风档案。"})
+            return
+
+        stats_md = style_stats.render_stats_md(self.title, stats, p4, p2)
+        samples_md = "\n\n".join(f"### {lab}\n\n{s}" for lab, s in samples)
+        constraints_md = "\n".join(f"- {c}" for c in constraints) or "（统计不足，未生成约束）"
+
+        self.state.style_profile = {"stats": stats, "constraints": constraints,
+                                    "top4": p4, "top2": p2}
+
+        appendix = (
+            "\n\n---\n\n## 附录 A · 给主笔的硬约束（可数、可比对）\n\n"
+            + constraints_md
+            + "\n\n## 附录 B · 量化统计（脚本实测）\n\n"
+            + stats_md.split("\n", 2)[2]      # 去掉重复的一级标题
+        )
+
+        try:
+            body = await self._chat_retry([
+                {"role": "system", "content": prompts.system("style", "distill")},
+                {"role": "user", "content": prompts.user("style", "distill",
+                    title=self.title, stats=stats_md, constraints=constraints_md,
+                    samples=samples_md)},
+            ])
+            body = (body or "").strip()
+            if not body:
+                raise ValueError("模型返回为空")
+            md = f"# 《{self.title}》· 文风档案\n\n{body}{appendix}\n"
+        except Exception as exc:
+            # 模型挂了也要留下能用的东西：数字和约束是脚本算的，本身就有价值
+            await self._emit("warn", {"message": f"文风分析失败（{exc}），已只保留量化统计与硬约束。"})
+            md = (f"# 《{self.title}》· 文风档案\n\n"
+                  f"> ⚠️ 模型分析这一步失败：{exc}\n"
+                  f"> 下面只有脚本实测的数字和由数字推出的硬约束，仍然可用。\n"
+                  f"{appendix}\n")
+
+        self._write("量化统计.md", stats_md)
+        await self._write_and_notify("文风档案.md", md)
 
     # ---------- 主流程 ----------
     async def run(self) -> None:
@@ -565,32 +943,67 @@ class DistillJob:
             if batch and merge_interval:
                 await self._llm_merge(batch)
 
-            # 终稿
+            # 第四步：卡片（全量清单，给人和后续阶段当素材）
             self.current_phase = "生成卡片"
             await self._emit("progress", {"phase": "生成卡片", "message": "正在整理知识卡片…"})
             world_md = await self._finalize_category("世界观设定", self._render_world())
             chars_md = await self._finalize_category("人物卡", self._render_chars())
             plot_md = await self._finalize_category("情节脉络", self._render_plot())
-            overview_md = await self._render_overview()
+            await self._write_and_notify("世界观设定.md", world_md)
+            await self._write_and_notify("人物卡.md", chars_md)
+            await self._write_and_notify("情节脉络.md", plot_md)
 
-            self._write("世界观设定.md", world_md)
-            self._write("人物卡.md", chars_md)
-            self._write("情节脉络.md", plot_md)
-            self._write("蒸馏总览.md", overview_md)
-            # R3：黄金三章体检 + 节奏情绪模块 + 文风切片（确定性产物，不花模型钱）
+            # 第五步：全书总纲（把清单压成主干）
+            self.current_phase = "全书总纲"
+            await self._emit("progress", {"phase": "全书总纲", "message": "正在提炼主要人物、世界观与主线结构…"})
+            await self._run_digest()
+
+            # 第六步：章节细纲（换皮改写的主素材）
+            if self.outline_grain:
+                self.current_phase = "章节细纲"
+                await self._emit("progress", {
+                    "phase": "章节细纲",
+                    "message": f"开始生成章节细纲（{'每章一条' if self.outline_grain == 1 else f'每 {self.outline_grain} 章一条'}，"
+                               f"共 {self.total_chunks} 章）…",
+                })
+                await self._run_chapter_outlines(chunks)
+
+            # 第七步：文风档案（先统计后分析）
+            self.current_phase = "文风档案"
+            await self._emit("progress", {"phase": "文风档案", "message": "正在做文风量化统计与 12 维分析…"})
+            await self._run_style(chunks)
+
+            # 第八步：确定性专项分析（不花模型钱）
             self.current_phase = "专项分析"
-            await self._emit("progress", {"phase": "专项分析", "message": "黄金三章体检 / 节奏模块 / 文风切片…"})
+            await self._emit("progress", {"phase": "专项分析", "message": "黄金三章体检 / 节奏模块…"})
             g3 = self.golden3_check()
             if g3.get("ok"):
                 self._write("黄金三章体检.md", self._render_golden3(g3))
             pacing = await asyncio.to_thread(self._render_pacing)
             if pacing:
                 self._write("节奏与情绪模块.md", pacing)
-            style_slice = await asyncio.to_thread(self._render_style_slice)
-            if style_slice:
-                self._write("文风切片.md", style_slice)
+
+            # 总览放最后：它要列出全部产物，先写会漏掉后面几步
+            self.current_phase = "生成总览"
+            overview_md = await self._render_overview()
+            await self._write_and_notify("蒸馏总览.md", overview_md)
+
             (self.output_dir / "distillation.json").write_text(
                 json.dumps(self.state.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+
+            # 收尾自检：任务显示「完成」但少一份产物，比直接报错更坑人。
+            # 这里把「应该有但没有」的文件点名说出来，用户才知道要不要重跑。
+            expected = ["世界观设定.md", "人物卡.md", "情节脉络.md", "蒸馏总览.md"]
+            if self.state.chapter_outlines:
+                expected.append("章节细纲.md")
+            have = {f["name"] for f in self.files}
+            missing = [n for n in expected if n not in have]
+            if "全书总纲.md" not in have:
+                missing.append("全书总纲.md")
+            if "文风档案.md" not in have:
+                missing.append("文风档案.md")
+            if missing:
+                await self._emit("warn", {"message": "本次缺了 " + "、".join(missing) + "，其余产物可用。"})
 
             self.status = "done"
             self.finished_at = _now()

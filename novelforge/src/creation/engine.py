@@ -18,6 +18,9 @@ from .. import prompt_store as prompts
 # 写作纪律（skill）按环节挂载：反 AI 腔、对话、钩子等。走文件热加载，
 # 关掉用 NOVELFORGE_SKILLS=0，不改代码。
 from .. import skill_router as skills
+# 项目素材箱：把蒸馏产物按块复制进本项目，各环节只吃自己那块。
+# 与旧的 reference（整份 distillation.json）并存，老项目照旧能跑。
+from . import material
 
 
 def _bounded_int(value: Any, default: int, low: int, high: int) -> int:
@@ -465,6 +468,10 @@ class NovelInput:
     # 不自动改字数——字数钳制仍由 from_dict 的全局区间负责，避免老作品升级后口径突变。
     platform: str = ""
 
+    # 细纲模式：ai = 让模型照参考素材重写（默认）；adopt = 直接搬参考细纲，
+    # 一次模型都不调（省钱、也不会把骨架改歪），表皮留给人在审核页改。
+    outline_mode: str = "ai"
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "NovelInput":
         words = _bounded_int(data.get("words_per_chapter"), 2000, 500, 20000)
@@ -486,6 +493,7 @@ class NovelInput:
             skip_body_review=bool(data.get("skip_body_review", False)),
             machine_review=bool(data.get("machine_review", True)),
             platform=str(data.get("platform", "")).strip(),
+            outline_mode=("adopt" if str(data.get("outline_mode", "")).strip() == "adopt" else "ai"),
         )
 
 
@@ -1415,14 +1423,31 @@ class NovelWorkflow:
             if key in self.steps: self.steps[key] = StepState(key, self.steps[key].label)
         self._save_state()
 
+    def apply_input(self, data: dict[str, Any]) -> None:
+        """开跑前整份替换小说信息（改编落地后表单会重填，这里接住）。
+
+        不能只 `setattr` 几个字段：章数、每卷章数、分批边界都是**算出来的**，
+        改了章数不重算，进度条会显示 24 章却按 10 章跑，跑到一半就「完成」了。
+        """
+        self.input = NovelInput.from_dict(data)
+        cpp = max(1, math.ceil(self.input.volume_words / self.input.words_per_chapter))
+        self.current_chapter = self.input.start_chapter
+        self.current_volume = max(1, math.ceil(self.current_chapter / cpp))
+        self.batch_end = min(self.input.batch_size, self.input.chapters)
+        self._save_project()
+        self._save_state()
+
     def update_input(self, changes: dict[str, Any]) -> None:
         """Update runtime-safe project controls without replacing story data."""
-        allowed = {"skip_volume_review", "skip_outline_review", "skip_body_review", "batch_size", "machine_review"}
+        allowed = {"skip_volume_review", "skip_outline_review", "skip_body_review",
+                   "batch_size", "machine_review", "outline_mode"}
         for key, value in changes.items():
             if key not in allowed or value is None:
                 continue
             if key == "batch_size":
                 value = _bounded_int(value, self.input.batch_size, 1, 20)
+            elif key == "outline_mode":
+                value = "adopt" if str(value) == "adopt" else "ai"
             else:
                 value = bool(value)
             setattr(self.input, key, value)
@@ -1482,7 +1507,7 @@ class NovelWorkflow:
              {"role": "user", "content": prompts.user("background",
                  title=self.input.title, genre=self.input.genre, theme=self.input.theme,
                  premise=self.input.premise, audience=self.input.audience,
-                 extra=(self.input.extra or "无") + self._reference_block("background"),
+                 extra=(self.input.extra or "无") + self._material_block("background"),
                  cards=self._cards_block(),
                  **self._craft())}],
             partial_rel="partial/background.md")
@@ -1504,7 +1529,7 @@ class NovelWorkflow:
                  audience=self.input.audience, extra=self.input.extra or "无",
                  previous_outline=self.continuity or "第一卷，无上一卷交接信息",
                  **self._craft())
-              + self._reference_block("outline")}],
+              + self._material_block("outline")}],
             partial_rel=f"partial/volume-{self.current_volume:03d}-plan.md")
         self._write(f"volumes/{self.current_volume:03d}/volume-plan.md", self.volume_plan); await self._step("outline", "done", self.volume_plan)
 
@@ -1512,6 +1537,24 @@ class NovelWorkflow:
         await self._step("chapter_outline", "running")
         end = min(self.current_chapter + self.input.batch_size - 1, self.input.chapters)
         self.batch_end = end
+
+        # 「直接用参考细纲」分支：不调模型，把参考书这一批的细纲搬过来。
+        # 只换章号标题 —— 这是给「我要自己慢慢改表皮」的用法准备的。
+        # 注意：参考细纲里的伏笔承诺是原书的，不登记进本项目的伏笔账本。
+        if self.input.outline_mode == "adopt" and material.outline_rows(self.output_dir):
+            self.chapter_outline = self._adopt_outlines(self.current_chapter, end)
+            self._write(f"outline/batches/{self.current_chapter:03d}.md", self.chapter_outline)
+            for no in range(self.current_chapter, end + 1):
+                self._write(f"outline/chapters/{no:03d}.md", await self._chapter_outline_for(no))
+            await self._emit("warn", {"message":
+                f"第 {self.current_chapter}–{end} 章直接采用了参考细纲，"
+                "人物地名还是原书的，请在细纲审核里改表皮。"})
+            await self._step("chapter_outline", "done", self.chapter_outline)
+            return
+        if self.input.outline_mode == "adopt":
+            await self._emit("warn", {"message":
+                "本项目没挂「细纲块」，没法采用参考细纲，已改回让 AI 自己写。"})
+
         self.chapter_outline = await self._stream(
             "chapter_outline",
             [{"role": "system", "content": self._system("chapter_outline")},
@@ -1522,7 +1565,8 @@ class NovelWorkflow:
                  continuity=self._select_continuity(self.volume_plan) or self.continuity or "暂无",
                  cards=self._cards_block(self.volume_plan),
                  **self._craft())
-                 + self._reference_block("chapter_outline")}],
+                 + self._material_block("chapter_outline")
+                 + self._reference_outlines_for(self.current_chapter, end)}],
             partial_rel=f"partial/outline-{self.current_chapter:03d}.md")
         self._write(f"outline/batches/{self.current_chapter:03d}.md", self.chapter_outline)
         for no in range(self.current_chapter, end + 1):
@@ -1849,7 +1893,7 @@ class NovelWorkflow:
                 # 卡片是作者钉死的人设与规则，按本章相关度挑；与 AI 生成的背景冲突时以卡片为准
                 cards=cards_text,
                 **self._craft()
-                ) + self._reference_block("writer") + self._prose_note() + self._hook_note(no) + (
+                ) + self._material_block("writer") + self._prose_note() + self._hook_note(no) + (
                     f"\n\n【篇幅硬约束】本章正文不得少于 {max(self.input.words_per_chapter, _MIN_PLATFORM_CHARS + 100)} 个汉字。"
                     f"写不到就继续往下写：多一次对抗回合、多一处具体判定、多一句必须回应的对白，"
                     f"不许用环境描写、心理独白、回忆插叙凑字数。字数不达标的章节会被平台判为不合格。")
@@ -1884,6 +1928,12 @@ class NovelWorkflow:
                                    _MIN_PLATFORM_CHARS),
                      max_chars=int(self.input.words_per_chapter * 1.12),
                      **self._craft())
+                     # 润色是「正文唯一入口」，也是 AI 味最后一道关。
+                     # 文风块（硬约束 + AI 味禁区 + 祈使句）必须在这儿再过一遍。
+                     + self._material_block("polisher")
+                     # 再附一份体检：初稿到底差在哪一项、差多少。
+                     # 只讲规则没用（模型会点头然后照旧），报数字它才改。
+                     + material.style_check(self.output_dir, c["draft"])
                      + ("\n\n【对话配额核对】若连续问答超过三轮，合并成叙述或让其中一轮用动作回答；"
                         "由人物嘴里解说的背景设定，改由物件与记录给出。")
                      + (f"\n\n【结尾核对】本章钩子类型＝{self._hook_type(no)}；若草稿结尾没落在这一类上，"
@@ -1912,6 +1962,16 @@ class NovelWorkflow:
                                f"已改用主笔稿作为正文；润色稿另存于 .history 备查。",
                 })
             self._write(f"chapters/{no:03d}-polished.md", c["polished"])
+            # 文风对账：挂了「文风块」的项目，把润色后的实测数字与参考书的量化区间
+            # 再比一次。没拉回区间就点名（不拦截、不改稿——稿子已经写完，拦下来只会白花钱）。
+            after_check = material.style_check(self.output_dir, c["polished"])
+            if after_check:
+                items = [ln.lstrip("- ").split("（")[0] for ln in after_check.splitlines() if ln.startswith("- ")]
+                await self._emit("warn", {
+                    "message": f"第 {no} 章润色后仍有 {len(items)} 项文风指标没回到参考区间："
+                               + "、".join(items[:4])
+                               + ("…" if len(items) > 4 else "") + "（不影响成稿，供人工核）",
+                })
             # 润色最容易出的问题是「越改越长」：prompt 里写着不扩写，实测仍会膨胀。
             # 这里只提醒不拦截——稿子已经写完了，拦下来只会让整章白花一次钱。
             before, after = _count_chars(c["draft"]), _count_chars(c["polished"])
@@ -2372,6 +2432,58 @@ class NovelWorkflow:
             used += len(line)
         return "\n".join(lines)
 
+    # ===== 参考素材：项目素材箱优先，旧的整包挂载兜底 =====
+    def _material_block(self, step: str) -> str:
+        """取本项目挂载的素材里「这个环节该吃的那几块」。
+
+        素材箱是按项目目录读的（`<项目>/素材/`），所以 A 书的素材
+        永远不可能出现在 B 书的提示词里 —— 这是隔离的实现方式，不是约定。
+
+        没挂素材时回落到旧的 `reference`（整份 distillation.json）：
+        老项目照旧能用，新项目走新路。
+        """
+        text = material.block_for_step(self.output_dir, step)
+        if text.strip():
+            return text
+        return self._reference_block(step)
+
+    def _reference_outlines_for(self, start: int, end: int, max_chars: int = 12000) -> str:
+        """取本批要写的这几章在**参考书**里对应的细纲。
+
+        一批 3 章，每章一份。故意按章给而不是整本给：
+        整本 300 章细纲 90 万字，塞进去必爆上下文，模型还会跳到别的章去写。
+        """
+        chunks = [material.reference_outline_block(self.output_dir, no)
+                  for no in range(start, end + 1)]
+        text = "".join(c for c in chunks if c)
+        if len(text) > max_chars:
+            text = text[:max_chars] + "\n\n……（参考细纲过长，已截断）"
+        return text
+
+    def _adopt_outlines(self, start: int, end: int) -> str:
+        """「直接用参考细纲」：把参考书的细纲原样搬成本书的细纲。
+
+        只换章号标题，不动内容 —— 表皮替换留给人工（在细纲审核页改）。
+        这么做的前提是用户自己就想干这件事（他明说了「简单点改写后换皮」）。
+        """
+        rows = {int(r.get("no") or 0): r for r in material.outline_rows(self.output_dir)
+                if isinstance(r, dict)}
+        lines: list[str] = []
+        for no in range(start, end + 1):
+            row = rows.get(no)
+            if not row:
+                lines.append(f"## 第 {no} 章 · 待补\n\n"
+                             f"（参考素材里没有第 {no} 章的细纲，请手工补写。）\n")
+                continue
+            title = str(row.get("title") or f"第{no}章")
+            lines.append(material.render_outline_row(row, heading=f"## 第 {no} 章 · {title}"))
+            lines.append("")
+        head = (f"# 第 {start}–{end} 章 细纲（采用参考细纲）\n\n"
+                "> ⚠️ 下面是**参考书的原细纲**，人物、地点、道具、称谓都还是原书的。\n"
+                "> 直接开写会撞车。请在「细纲审核」里把表皮改成本书的设定，\n"
+                "> 或者先在改编环节生成新四块再回来。\n\n")
+        return head + "\n".join(lines)
+
     def _reference_block(self, role: str) -> str:
         """按角色裁剪挂载的蒸馏产物，拼成可附加到 user prompt 的参考块。"""
         if not self.reference:
@@ -2512,4 +2624,6 @@ class NovelWorkflow:
             for step in steps.values(): step["output"] = ""
         # 用索引而不是正文缓存：to_dict 是高频调用，不该牵动全书正文加载
         ordered = [self.chapter_index()[no] for no in sorted(self.chapter_index())]
-        return {"id": self.id, "status": self.status, "current_step": self.current_step, "current_chapter": self.current_chapter, "current_volume": self.current_volume, "batch_end": self.batch_end, "error_message": self.error_message, "created_at": self.created_at, "finished_at": self.finished_at, "input": asdict(self.input), "steps": steps, "archive_path": self.archive_path, "output_dir": str(self.output_dir), "chapters_count": len([e for e in ordered if e.get("polished")]), "chapter_states": [{"no": e["no"], "has_draft": bool(e.get("draft")), "has_polished": bool(e.get("polished")), "memory_updated": bool(e.get("memory_updated"))} for e in ordered], "memory": {str(e["no"]): bool(e.get("memory_updated")) for e in ordered}, "reference_name": self.reference_name, "reference_path": self.reference_path}
+        return {"id": self.id, "status": self.status, "current_step": self.current_step, "current_chapter": self.current_chapter, "current_volume": self.current_volume, "batch_end": self.batch_end, "error_message": self.error_message, "created_at": self.created_at, "finished_at": self.finished_at, "input": asdict(self.input), "steps": steps, "archive_path": self.archive_path, "output_dir": str(self.output_dir), "chapters_count": len([e for e in ordered if e.get("polished")]), "chapter_states": [{"no": e["no"], "has_draft": bool(e.get("draft")), "has_polished": bool(e.get("polished")), "memory_updated": bool(e.get("memory_updated"))} for e in ordered], "memory": {str(e["no"]): bool(e.get("memory_updated")) for e in ordered}, "reference_name": self.reference_name, "reference_path": self.reference_path,
+                "material": material.status(self.output_dir),
+                "material_source": material.load_index(self.output_dir).get("source") or {}}

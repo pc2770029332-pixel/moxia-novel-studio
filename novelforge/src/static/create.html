@@ -9,7 +9,7 @@
 </head>
 <body>
 <nav class="nav">
-<span class="brand"><span class="logo">📚</span>
+<span class="brand"><span class="logo">📚</span> NovelForge</span>
   <a class="link" href="/distill.html">📖 知识蒸馏</a>
   <a class="link" href="/create.html">✍️ 小说创作</a>
   <a class="link" href="/market.html">📊 扫榜选题</a>
@@ -29,6 +29,60 @@
   </div>
 
   <div id="setup-summary" class="summary-bar" style="display:none"></div>
+
+  <!-- 取材与改编：都发生在「开跑之前」，所以单独两张卡放最上面。
+       挂完素材、点完改编，下面的表单会被自动填好，再点开始就行。 -->
+  <div class="card" id="source-card" style="margin-bottom:16px">
+    <div class="card-head">
+      <h2 style="margin:0">① 取材（可选）</h2>
+      <div class="grow"></div>
+      <span class="hint" id="source-state">还没挂素材</span>
+    </div>
+    <p class="hint" style="margin:0 0 8px">
+      从「知识蒸馏」里挑一本书，把它拆出来的几块素材<b>复制</b>到这本书上（复制，不是引用 ——
+      之后你把蒸馏删了，这本书照样能写）。挂完各环节自动取用：
+      <b>设定 + 人物</b>给背景，<b>结构</b>给大纲，<b>参考细纲</b>给细纲，<b>文风</b>给主笔和润色。
+    </p>
+    <div class="row">
+      <div style="flex:2"><label>蒸馏产物</label>
+        <select id="source-job"><option value="">— 先选一份 —</option></select>
+      </div>
+      <div style="display:flex;align-items:flex-end"><button class="btn" id="source-load">看能拆出哪几块</button></div>
+    </div>
+    <div id="source-blocks" class="src-list"></div>
+    <div class="row" style="margin-top:4px">
+      <button class="btn primary" id="source-mount" disabled>📥 挂到这本书</button>
+      <button class="btn ghost" id="source-clear">全部摘掉</button>
+    </div>
+    <div id="source-msg" class="hint" style="margin-top:6px"></div>
+  </div>
+
+  <div class="card" id="adapt-card" style="margin-bottom:16px">
+    <div class="card-head">
+      <h2 style="margin:0">② 改编（可选）</h2>
+      <div class="grow"></div>
+      <span class="hint">不改也行，直接挂素材开写就是「换皮同人」</span>
+    </div>
+    <p class="hint" style="margin:0 0 8px">
+      用大白话写下你想怎么改。AI 会按你的意思把这本书<b>重新设计成你的新书</b>，
+      然后把书名、题材、创意、文风这些<b>直接填进下面的表</b>，并列出改了哪些、连带影响什么，供你核对。
+    </p>
+    <div class="chips" id="adapt-examples"></div>
+    <textarea id="adapt-opinions" rows="5" placeholder="例：背景从东京换成国内二线城市；女主的能力从「看穿谎言」改成「听见心声」但有次数限制；第 4 章算账那段太闷，改成当众被拆穿的社死"></textarea>
+    <div class="row" style="margin-top:8px">
+      <div><label>目标章数</label><input id="adapt-chapters" type="number" value="24" min="1" max="500"></div>
+      <div><label>每章字数</label><input id="adapt-wpc" type="number" value="2500" min="500" max="20000"></div>
+      <div style="display:flex;align-items:flex-end"><button class="btn primary" id="adapt-run">🧬 生成新书方案</button></div>
+    </div>
+    <div id="adapt-msg" class="hint" style="margin-top:6px"></div>
+    <div id="adapt-result" style="display:none;margin-top:12px">
+      <h3 style="margin:0 0 8px">改动清单 <span class="meta" id="adapt-count"></span></h3>
+      <div id="adapt-changes"></div>
+      <div id="adapt-cut" class="adapt-cut"></div>
+      <button class="btn primary" id="adapt-apply" style="margin-top:10px">✅ 用这套方案开写</button>
+      <span class="hint" style="margin-left:8px">点了以后下面的表会被自动填好，你再核对一遍</span>
+    </div>
+  </div>
 
   <div class="grid cols-2" id="main-grid">
     <div class="card" id="setup-card">
@@ -80,6 +134,12 @@
 
         <label>补充要求（可选）</label>
         <input id="extra" placeholder="任何想让 AI 知道的，都可以写这儿">
+
+        <label>细纲怎么来</label>
+        <select id="outline_mode">
+          <option value="ai" selected>让 AI 照参考素材重写（默认，会按本书设定重新编）</option>
+          <option value="adopt">直接采用参考细纲（不调模型、省钱；人物地名仍是原书的，需人工改表皮）</option>
+        </select>
 
         <h3 style="margin-top:14px">篇幅</h3>
         <div class="row">
@@ -827,39 +887,23 @@ $("card-clear").addEventListener("click", () => {
 
 async function startCreate() {
   if (es) es.close();
-  const platform = $("platform") ? $("platform").value : "";
-  const input = {
-    title: $("title").value.trim() || "未命名小说",
-    genre: $("genre").value.trim(),
-    audience: $("audience").value.trim(),
-    theme: $("theme").value.trim(),
-    premise: $("premise").value.trim(),
-    extra: $("extra").value.trim(),
-    style: $("style").value.trim(),
-    pov: $("pov").value.trim(),
-    taboo: $("taboo").value.trim(),
-    reference: $("reference-text").value.trim(),
-    platform,
-    total_words: Number($("total_words").value) || 100000,
-    words_per_chapter: Number($("words_per_chapter").value) || 2000,
-    batch_size: Number($("batch_size").value) || 3,
-    volume_words: Number($("volume_words").value) || 100000,
-    skip_volume_review: $("skip_volume_review").checked,
-    skip_outline_review: $("skip_outline_review").checked,
-    skip_body_review: $("skip_body_review").checked,
-  };
+  const input = currentInput();
   $("start").disabled = true; $("cancel").disabled = false;
   buf = buf || createTextBuffer($("stream"));
   buf.clear();
   state = null; renderStage();
   currentChapter = null; renderChapterList([]);
   runStart = Date.now(); baseChapters = 0;
+  const cards = pendingCards.map((c) => ({ kind: c.kind, title: c.title, body: c.body }));
   try {
-    const r = await API.post("/api/run", {
-      input, reference_path: $("reference").value || "",
-      // 表单里先写的卡片跟着一起进去：背景设定是第一环，晚一步就白写
-      cards: pendingCards.map((c) => ({ kind: c.kind, title: c.title, body: c.body })),
-    });
+    // 已经为了取材/改编建过项目壳子 → 在这个壳子上开跑，素材和方案都在里面；
+    // 没建过 → 走老路，建完立刻跑。
+    const r = preparedId
+      ? await API.post(`/api/workflows/${preparedId}/start`, { input, cards })
+      : await API.post("/api/run", {
+          input, reference_path: $("reference").value || "", cards,
+        });
+    preparedId = "";
     pendingCards = []; editingCardId = null; renderCards();
     setView("running");   // 开跑了就把表单收起来，版面让给进度
     openWF(r.workflow_id);
@@ -1073,6 +1117,307 @@ async function loadRefs() {
       : "暂无可用的蒸馏产物，可先到「知识蒸馏」页生产一份。";
   } catch (e) { $("reference-info").textContent = "蒸馏产物加载失败。"; }
 }
+
+// ============================================================
+//  取材与改编
+// ============================================================
+// 这两块都发生在「开跑之前」，而素材要落进项目目录、改编方案也要落进项目目录，
+// 所以必须先有一个项目壳子。做法：第一次需要落盘时调 /api/prepare 建一个
+// 「停着的项目」（有目录、一步不跑），之后取材和改编都往它里面写，
+// 最后点「开始全流程创作」时走 /api/workflows/{id}/start 在这个壳子上开跑。
+let preparedId = "";
+let sourceParts = [];      // 当前这份蒸馏能拆出的块
+let sourceMounted = {};    // key -> 是否已挂
+let adaptPlan = null;
+
+function currentInput() {
+  return {
+    title: $("title").value.trim() || "未命名小说",
+    genre: $("genre").value.trim(),
+    audience: $("audience").value.trim(),
+    theme: $("theme").value.trim(),
+    premise: $("premise").value.trim(),
+    extra: $("extra").value.trim(),
+    style: $("style").value.trim(),
+    pov: $("pov").value.trim(),
+    taboo: $("taboo").value.trim(),
+    reference: $("reference-text").value.trim(),
+    platform: $("platform") ? $("platform").value : "",
+    outline_mode: $("outline_mode") ? $("outline_mode").value : "ai",
+    total_words: Number($("total_words").value) || 100000,
+    words_per_chapter: Number($("words_per_chapter").value) || 2000,
+    batch_size: Number($("batch_size").value) || 3,
+    volume_words: Number($("volume_words").value) || 100000,
+    skip_volume_review: $("skip_volume_review").checked,
+    skip_outline_review: $("skip_outline_review").checked,
+    skip_body_review: $("skip_body_review").checked,
+  };
+}
+
+async function ensureProject() {
+  if (preparedId) return preparedId;
+  const r = await API.post("/api/prepare", {
+    input: currentInput(),
+    reference_path: $("reference").value || "",
+  });
+  preparedId = r.workflow_id;
+  return preparedId;
+}
+
+// ---------- ① 取材 ----------
+async function loadSourceJobs() {
+  const sel = $("source-job");
+  if (!sel) return;
+  try {
+    const r = await API.get("/api/distill/refs");
+    sel.innerHTML = '<option value="">— 先选一份 —</option>' +
+      r.refs.map((x) => `<option value="${esc(x.folder)}">${esc(x.name)}（人物 ${x.stats.characters} · 情节 ${x.stats.events}）</option>`).join("");
+    if (!r.refs.length) {
+      $("source-msg").textContent = "还没有可用的蒸馏产物，先去「知识蒸馏」页跑一本。";
+    }
+  } catch (e) {
+    $("source-msg").textContent = "蒸馏产物列表加载失败：" + e.message;
+  }
+}
+
+const USE_LABEL = {
+  background: "背景设定", outline: "卷规划", chapter_outline: "章节细纲",
+  writer: "主笔写作", polisher: "润色修改", adapt: "改编",
+};
+
+function renderSourceBlocks() {
+  const box = $("source-blocks");
+  if (!box) return;
+  if (!sourceParts.length) { box.innerHTML = ""; $("source-mount").disabled = true; return; }
+  box.innerHTML = sourceParts.map((b) => {
+    const mounted = !!sourceMounted[b.key];
+    const use = (b.eaten_by || []).map((s) => USE_LABEL[s] || s).join("、");
+    const notes = (b.notes || []).map((n) => `<div class="src-item__note">⚠️ ${esc(n)}</div>`).join("");
+    return `<label class="src-item ${b.ok ? "" : "src-item--off"}">
+      <input type="checkbox" class="src-item__box" data-key="${esc(b.key)}"
+             ${b.ok ? "" : "disabled"} ${mounted || b.ok ? "checked" : ""}>
+      <span class="src-item__main">
+        <span class="src-item__name">${esc(b.name)}${mounted ? '<span class="pill">已挂载</span>' : ""}</span>
+        <div class="src-item__desc">${esc(b.desc || "")}</div>
+        <div class="src-item__use">给：${esc(use || "—")}</div>
+        ${notes}
+      </span>
+      <span class="src-item__size">${b.ok ? (b.chars || 0).toLocaleString() + " 字" : "无内容"}</span>
+    </label>`;
+  }).join("");
+  $("source-mount").disabled = false;
+}
+
+async function loadSourceParts() {
+  const folder = $("source-job").value;
+  if (!folder) { sourceParts = []; renderSourceBlocks(); return; }
+  $("source-msg").textContent = "正在读这份蒸馏能拆出哪几块…";
+  try {
+    const r = await API.get(`/api/distill/${encodeURIComponent(folder)}/parts`);
+    sourceParts = r.blocks || [];
+    sourceMounted = {};
+    if (preparedId) await refreshMounted();
+    renderSourceBlocks();
+    const okCount = sourceParts.filter((b) => b.ok).length;
+    $("source-msg").textContent = okCount
+      ? `能拆出 ${okCount} 块，勾掉不想用的，然后点「挂到这本书」。`
+      : "这份蒸馏还没跑完，暂时拆不出东西。";
+  } catch (e) {
+    sourceParts = []; renderSourceBlocks();
+    $("source-msg").textContent = "读取失败：" + e.message;
+  }
+}
+
+async function refreshMounted() {
+  if (!preparedId) return;
+  try {
+    const r = await API.get(`/api/workflows/${preparedId}/material`);
+    sourceMounted = {};
+    (r.blocks || []).forEach((b) => { if (b.mounted) sourceMounted[b.key] = true; });
+    const n = Object.keys(sourceMounted).length;
+    $("source-state").textContent = n
+      ? `已挂 ${n} 块${r.source && r.source.title ? " · 来自《" + r.source.title + "》" : ""}`
+      : "还没挂素材";
+  } catch (e) { /* 没项目就是没挂，不用报错 */ }
+}
+
+async function doMount() {
+  const folder = $("source-job").value;
+  if (!folder) { toast("先选一份蒸馏产物", true); return; }
+  const keys = Array.from(document.querySelectorAll("#source-blocks input[type=checkbox]:checked"))
+    .map((x) => x.dataset.key);
+  if (!keys.length) { toast("一块都没勾", true); return; }
+  const btn = $("source-mount");
+  btn.disabled = true; btn.textContent = "正在挂…";
+  try {
+    const id = await ensureProject();
+    const r = await API.post(`/api/workflows/${id}/material`, {
+      job_id: folder, keys,
+      title: ($("source-job").selectedOptions[0] || {}).textContent || "",
+    });
+    sourceMounted = {};
+    (r.blocks || []).forEach((b) => { if (b.mounted) sourceMounted[b.key] = true; });
+    renderSourceBlocks();
+    await refreshMounted();
+    const n = Object.keys(sourceMounted).length;
+    $("source-msg").textContent = `已挂 ${n} 块。现在可以点「② 改编」让它变成你的书，或者直接往下填表开写。`;
+    if ((r.overwritten || []).length) {
+      toast("注意：这几块你手改过，已被覆盖 —— " + r.overwritten.join("、"), true);
+    }
+    toast("素材挂好了");
+  } catch (e) {
+    $("source-msg").textContent = "挂载失败：" + e.message;
+    toast("挂载失败：" + e.message, true);
+  } finally {
+    btn.disabled = false; btn.textContent = "📥 挂到这本书";
+  }
+}
+
+async function doClearMaterial() {
+  if (!preparedId) { toast("还没挂过素材"); return; }
+  if (!confirm("把这本书挂的素材全部摘掉？已经改过、写过的东西不受影响。")) return;
+  try {
+    await API.del(`/api/workflows/${preparedId}/material`);
+    sourceMounted = {}; renderSourceBlocks(); await refreshMounted();
+    $("source-msg").textContent = "已全部摘掉。";
+    toast("已摘掉");
+  } catch (e) { toast("摘除失败：" + e.message, true); }
+}
+
+// ---------- ② 改编 ----------
+const ADAPT_EXAMPLES = [
+  ["换背景", "故事背景从原来的换成国内一座二线城市，学校、货币、通勤方式全部本土化，但保留原来那种「普通学生被系统砸中」的落差感。"],
+  ["改人物", "女主的特殊能力削弱一半（比如从「永远看穿谎言」改成「每天只能用三次」），男主性格从闷骚改成话痨，两人的对手戏要更吵。"],
+  ["调节奏", "前半段太慢，前十章要每两章给一次小爽点；原来那种算账、列预算的段落全部改成当众翻车的场面。"],
+];
+
+function initAdaptExamples() {
+  const box = $("adapt-examples");
+  if (!box) return;
+  box.innerHTML = ADAPT_EXAMPLES.map(([k], i) =>
+    `<button type="button" class="chip" data-i="${i}">${esc(k)}</button>`).join("");
+  box.onclick = (e) => {
+    const b = e.target.closest(".chip");
+    if (!b) return;
+    const text = ADAPT_EXAMPLES[Number(b.dataset.i)][1];
+    const ta = $("adapt-opinions");
+    ta.value = ta.value.trim() ? ta.value.trim() + "\n" + text : text;
+    ta.focus();
+  };
+}
+
+function renderAdaptPlan(plan) {
+  const wrap = $("adapt-result");
+  if (!plan) { wrap.style.display = "none"; return; }
+  adaptPlan = plan;
+  wrap.style.display = "";
+  const changes = plan.changes || [];
+  $("adapt-count").textContent = `共 ${changes.length} 条`;
+  $("adapt-changes").innerHTML = changes.map((c) => `
+    <div class="adapt-item">
+      <div><span class="adapt-item__kind">${esc(c.kind || "改动")}</span>
+           <span class="adapt-item__to">${esc(c.to || "")}</span></div>
+      <div class="adapt-item__line"><b>原来</b>：${esc(c.from || "—")}</div>
+      <div class="adapt-item__line"><b>为什么</b>：${esc(c.why || "—")}</div>
+      ${c.impact ? `<div class="adapt-item__line"><b>连带影响</b>：${esc(c.impact)}</div>` : ""}
+    </div>`).join("") || '<div class="hint">方案里没列改动，建议重跑一次。</div>';
+  const cut = plan.cut || [];
+  $("adapt-cut").textContent = cut.length ? "为了缩短篇幅砍掉：" + cut.join("；") : "";
+  const miss = plan.missing_sections || [];
+  if (miss.length) $("adapt-msg").textContent = "注意：方案少了 " + miss.join("、") + "，其余部分可用。";
+}
+
+async function doAdapt() {
+  const opinions = $("adapt-opinions").value.trim();
+  if (!opinions) { toast("先写下你想怎么改，一句话也行", true); $("adapt-opinions").focus(); return; }
+  if (!Object.keys(sourceMounted).length) {
+    toast("先在上面「① 取材」里挂素材，不然没有可改的东西", true); return;
+  }
+  const btn = $("adapt-run");
+  btn.disabled = true; btn.textContent = "正在改编…（要调三次模型，慢一点）";
+  $("adapt-msg").textContent = "第 1/3 步：出方案…";
+  const tick = setInterval(() => {
+    const t = $("adapt-msg").textContent;
+    if (t.includes("1/3")) $("adapt-msg").textContent = "第 2/3 步：写新书的设定与人物…";
+    else if (t.includes("2/3")) $("adapt-msg").textContent = "第 3/3 步：重排主线结构…";
+  }, 20000);
+  try {
+    const id = await ensureProject();
+    const r = await API.post(`/api/workflows/${id}/adapt`, {
+      opinions,
+      chapters: Number($("adapt-chapters").value) || 0,
+      words_per_chapter: Number($("adapt-wpc").value) || 0,
+    });
+    renderAdaptPlan(r.plan);
+    $("adapt-msg").textContent = "方案好了。核对下面的改动清单，没问题就点「用这套方案开写」。";
+    toast("改编方案已生成");
+  } catch (e) {
+    $("adapt-msg").textContent = "改编失败：" + e.message;
+    toast("改编失败：" + e.message, true);
+  } finally {
+    clearInterval(tick);
+    btn.disabled = false; btn.textContent = "🧬 生成新书方案";
+  }
+}
+
+function fillForm(inp) {
+  const set = (id, v) => { if ($(id) && v !== undefined && v !== null) $(id).value = v; };
+  set("title", inp.title); set("genre", inp.genre); set("audience", inp.audience);
+  set("theme", inp.theme); set("premise", inp.premise); set("style", inp.style);
+  set("taboo", inp.taboo); set("extra", inp.extra);
+  if (inp.pov) {
+    const sel = $("pov");
+    const hit = Array.from(sel.options).some((o) => o.value === inp.pov);
+    // 改编方案给的是自由文本，下拉框里没有就补一个，别把人写的话丢掉
+    if (!hit) { const o = document.createElement("option"); o.value = inp.pov; o.textContent = inp.pov; sel.appendChild(o); }
+    sel.value = inp.pov;
+  }
+  if (inp.total_words) set("total_words", inp.total_words);
+  if (inp.words_per_chapter) set("words_per_chapter", inp.words_per_chapter);
+  if (inp.chapters) set("adapt-chapters", inp.chapters);
+  if (inp.words_per_chapter) set("adapt-wpc", inp.words_per_chapter);
+  updatePlanHint();
+  const box = $("more-box");
+  if (box && box.style.display === "none") { box.style.display = "block"; $("more-toggle").classList.add("more-toggle--open"); }
+}
+
+async function doApplyPlan() {
+  if (!preparedId) { toast("还没有项目", true); return; }
+  if (!confirm("用这套方案开写？下面的表会被自动填好，你可以再改。\n（原素材会被新书素材覆盖；想回退就重新挂一次素材）")) return;
+  const btn = $("adapt-apply");
+  btn.disabled = true; btn.textContent = "正在落地…";
+  try {
+    const r = await API.post(`/api/workflows/${preparedId}/adapt/apply`, {});
+    fillForm(r.input || {});
+    await refreshMounted();
+    const n = (r.replaced || []).length;
+    $("adapt-msg").textContent = `已落地 ${n} 块素材，表也填好了。往下核对一遍，点「开始全流程创作」。`;
+    toast("方案已落地");
+  } catch (e) {
+    toast("落地失败：" + e.message, true);
+  } finally {
+    btn.disabled = false; btn.textContent = "✅ 用这套方案开写";
+  }
+}
+
+function resetSourceUI() {
+  preparedId = ""; sourceParts = []; sourceMounted = {}; adaptPlan = null;
+  $("source-state").textContent = "还没挂素材";
+  $("source-blocks").innerHTML = ""; $("source-mount").disabled = true;
+  $("source-msg").textContent = "";
+  $("adapt-result").style.display = "none"; $("adapt-msg").textContent = "";
+  $("adapt-opinions").value = "";
+  if ($("source-job")) $("source-job").value = "";
+}
+
+$("source-load").onclick = loadSourceParts;
+$("source-job").onchange = () => { sourceParts = []; sourceMounted = {}; renderSourceBlocks(); $("source-msg").textContent = ""; };
+$("source-mount").onclick = doMount;
+$("source-clear").onclick = doClearMaterial;
+$("adapt-run").onclick = doAdapt;
+$("adapt-apply").onclick = doApplyPlan;
+initAdaptExamples();
+loadSourceJobs();
 
 $("start").onclick = startCreate;
 $("cancel").onclick = async () => {

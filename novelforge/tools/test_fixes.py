@@ -726,17 +726,19 @@ def test_prompt_store() -> None:
     check(P.safe_format("JSON 示例 {\"summary\": 1}", foo="x") == "JSON 示例 {\"summary\": 1}",
           "非标识符的 {（如 JSON 示例）不被误伤")
 
-    # ---------- 2. 出厂默认值齐全：创作 8 环节（含 R4 机器审稿）+ 蒸馏 4 环节 ----------
+    # ---------- 2. 出厂默认值齐全：创作 11 环节（含机器审稿 + 改编三连）+ 蒸馏 8 环节 ----------
     check(list(P.GROUPS) == ["creation", "distill"], f"两条流水线（实际 {P.GROUPS}）")
-    check(len(P.DEFAULTS["creation"]) == 8,
-          f"创作组默认提示词覆盖 8 个环节（实际 {len(P.DEFAULTS['creation'])}）")
-    for step in ("background", "outline", "chapter_outline", "writer", "polisher", "continuity", "archiver", "review"):
+    check(len(P.DEFAULTS["creation"]) == 11,
+          f"创作组默认提示词覆盖 11 个环节（实际 {len(P.DEFAULTS['creation'])}）")
+    for step in ("background", "outline", "chapter_outline", "writer", "polisher", "continuity",
+                 "archiver", "review", "adapt_plan", "adapt_setting", "adapt_structure"):
         check(step in P.DEFAULTS["creation"]
               and P.DEFAULTS["creation"][step]["system"] and P.DEFAULTS["creation"][step]["user"],
               f"创作 · {step} 有 system + user")
-    check(len(P.DEFAULTS["distill"]) == 4,
-          f"蒸馏组默认提示词覆盖 4 个环节（实际 {len(P.DEFAULTS['distill'])}）")
-    for step in ("extract", "merge", "finalize", "overview"):
+    check(len(P.DEFAULTS["distill"]) == 8,
+          f"蒸馏组默认提示词覆盖 8 个环节（实际 {len(P.DEFAULTS['distill'])}）")
+    for step in ("extract", "merge", "finalize", "overview",
+                 "digest_cast", "digest_world", "chapter_outline", "style"):
         check(step in P.DEFAULTS["distill"]
               and P.DEFAULTS["distill"][step]["system"] and P.DEFAULTS["distill"][step]["user"],
               f"蒸馏 · {step} 有 system + user")
