@@ -9,13 +9,14 @@
 </head>
 <body>
 <nav class="nav">
-  <span class="brand"><span class="logo">📚</span> NovelForge</span>
+<span class="brand"><span class="logo">📚</span>
   <a class="link" href="/distill.html">📖 知识蒸馏</a>
   <a class="link" href="/create.html">✍️ 小说创作</a>
   <a class="link" href="/market.html">📊 扫榜选题</a>
+  <a class="link" href="/read.html">📚 书房</a>
   <a class="link" href="/config.html">⚙️ 模型配置</a>
   <a class="link" href="/prompts.html">📝 提示词</a>
-  <span class="spacer"></span>
+<span class="spacer"></span>
   <button class="btn small ghost" id="theme-toggle" title="切换主题">🖥️</button>
   <span class="path" data-base-path>存储：&lt;数据目录&gt;</span>
 </nav>
@@ -23,7 +24,7 @@
 <div class="container">
   <div class="page-head">
     <h1>小说创作工作台</h1>
-    <p>给我一本书，蒸馏成可复用素材；或用多角色流水线写一部长篇。所有产物保存在桌面 <code>novelforge</code> 目录。</p>
+    <p>给我一本书，蒸馏成可复用素材；或用多角色流水线写一部长篇。所有产物保存在本目录 <code>data/</code> 下。</p>
   </div>
 
   <div class="grid cols-2" style="margin-bottom:16px">
@@ -39,9 +40,17 @@
       <h2>📊 扫榜选题</h2>
       <p class="hint">抓番茄榜单，看「哪个题材在读量高」「新人还有没有位置」：阅读榜 + 新书榜各取头部，聚合成题材热度表，存入 <code>扫榜/</code>。</p>
     </div>
+    <div class="card" style="cursor:pointer" onclick="location.href='/read.html'">
+      <h2>📚 书房</h2>
+      <p class="hint">把写好的章节当书读：按卷按章翻，只看润色后的成稿，不分心。</p>
+    </div>
     <div class="card" style="cursor:pointer" onclick="location.href='/config.html'">
       <h2>⚙️ 模型配置</h2>
       <p class="hint">为每个创作角色与蒸馏角色单独填写 API Key / 端点 / 模型，支持备用端点与连接测试。</p>
+    </div>
+    <div class="card" style="cursor:pointer" onclick="location.href='/prompts.html'">
+      <h2>📝 提示词</h2>
+      <p class="hint">逐个环节改提示词：默认值随代码更新，你改过的会单独留档，可一键还原。</p>
     </div>
   </div>
 
