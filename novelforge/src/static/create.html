@@ -162,12 +162,16 @@
         </div>
         <div id="plan-hint" class="plan-hint"></div>
 
-        <h3 style="margin-top:14px">挂载参考蒸馏（可选）</h3>
-        <p class="hint" style="margin:0 0 6px">把「知识蒸馏」产出的人物卡 / 世界观 / 情节脉络注入背景与写作环节。跟上面那格「参考作品」不是一回事：这里挂的是已经跑完蒸馏的文件。</p>
-        <select id="reference">
-          <option value="">— 不挂载 —</option>
-        </select>
-        <div id="reference-info" class="hint"></div>
+        <details style="margin-top:14px">
+          <summary class="hint" style="cursor:pointer">高级：整份挂载蒸馏产物（旧方式 · 新书请用上面的「① 取材」）</summary>
+          <p class="hint" style="margin:6px 0">这是早期的挂法：把整份 <code>distillation.json</code> 按环节裁剪后塞进背景 / 大纲 / 细纲。
+            它<b>不含文风、不含逐章细纲、不含换皮指南</b>，而且和上面的素材箱是两套东西 ——
+            两个都挂会重复注入。新书一律用「① 取材」，这里只给老项目留条后路。</p>
+          <select id="reference">
+            <option value="">— 不挂载 —</option>
+          </select>
+          <div id="reference-info" class="hint"></div>
+        </details>
 
         <div class="kv" style="margin-top:8px">
           <label class="checkbox"><input type="checkbox" id="skip_volume_review"> 跳过卷规划审核</label>
@@ -904,6 +908,7 @@ async function startCreate() {
           input, reference_path: $("reference").value || "", cards,
         });
     preparedId = "";
+    localStorage.removeItem(PREPARED_KEY);   // 壳子已经开跑，不再是「停着的项目」
     pendingCards = []; editingCardId = null; renderCards();
     setView("running");   // 开跑了就把表单收起来，版面让给进度
     openWF(r.workflow_id);
@@ -1110,11 +1115,15 @@ async function loadRefs() {
   try {
     const r = await API.get("/api/distill/refs");
     const sel = $("reference");
+    // 只列「完整」的（有 distillation.json，才有 path 可挂）。
+    // 半成品在①取材那边能用，但这里挂的是整份 json，没有就是没有 ——
+    // 列出来只会得到一个 value="" 的选项，选中等于没挂，纯属误导。
+    const full = r.refs.filter((x) => x.path);
     sel.innerHTML = '<option value="">— 不挂载 —</option>' +
-      r.refs.map((x) => `<option value="${esc(x.path)}">${esc(x.name)}（人物 ${x.stats.characters} · 情节 ${x.stats.events} · 世界观 ${x.stats.world}）</option>`).join("");
-    $("reference-info").textContent = r.refs.length
-      ? `已找到 ${r.refs.length} 份蒸馏产物，可挂载作为创作参考。`
-      : "暂无可用的蒸馏产物，可先到「知识蒸馏」页生产一份。";
+      full.map((x) => `<option value="${esc(x.path)}">${esc(x.name)}（人物 ${x.stats.characters} · 情节 ${x.stats.events} · 世界观 ${x.stats.world}）</option>`).join("");
+    $("reference-info").textContent = full.length
+      ? `已找到 ${full.length} 份完整蒸馏产物。`
+      : "暂无可用的完整蒸馏产物，可先到「知识蒸馏」页生产一份。";
   } catch (e) { $("reference-info").textContent = "蒸馏产物加载失败。"; }
 }
 
@@ -1125,7 +1134,13 @@ async function loadRefs() {
 // 所以必须先有一个项目壳子。做法：第一次需要落盘时调 /api/prepare 建一个
 // 「停着的项目」（有目录、一步不跑），之后取材和改编都往它里面写，
 // 最后点「开始全流程创作」时走 /api/workflows/{id}/start 在这个壳子上开跑。
-let preparedId = "";
+// ★ 存 localStorage，不存内存（2026-12-09 修）：
+//   取材 / 改编都写进「项目壳子」的目录里，但壳子的 id 原来只在内存里。
+//   用户挂完素材刷新一下页面（或关掉浏览器再回来），id 就没了，再点开始会
+//   走 /api/run 新建一个空项目 —— 之前挂的素材、写的改编意见全留在孤儿目录里，
+//   界面上看起来就是「白干一场」。存下来之后刷新能接上。
+const PREPARED_KEY = "nf_prepared_id";
+let preparedId = localStorage.getItem(PREPARED_KEY) || "";
 let sourceParts = [];      // 当前这份蒸馏能拆出的块
 let sourceMounted = {};    // key -> 是否已挂
 let adaptPlan = null;
@@ -1155,12 +1170,22 @@ function currentInput() {
 }
 
 async function ensureProject() {
-  if (preparedId) return preparedId;
+  if (preparedId) {
+    // 存下来的壳子可能已经被跑过、被删掉、或者服务重启后恢复成了 error 之外的态。
+    // 用之前先确认它还能开跑；不能就丢掉重建，别拿着一个死 id 一直 404。
+    try {
+      const w = await API.get(`/api/workflows/${preparedId}`);
+      if (w.status === "pending" || w.status === "error") return preparedId;
+    } catch (e) { /* 项目不存在，往下重建 */ }
+    preparedId = "";
+    localStorage.removeItem(PREPARED_KEY);
+  }
   const r = await API.post("/api/prepare", {
     input: currentInput(),
     reference_path: $("reference").value || "",
   });
   preparedId = r.workflow_id;
+  localStorage.setItem(PREPARED_KEY, preparedId);
   return preparedId;
 }
 
@@ -1170,10 +1195,30 @@ async function loadSourceJobs() {
   if (!sel) return;
   try {
     const r = await API.get("/api/distill/refs");
+    // 半成品也列出来：蒸馏最后一步崩了，但总纲/细纲/文风可能都在，能用就别让人重跑
     sel.innerHTML = '<option value="">— 先选一份 —</option>' +
-      r.refs.map((x) => `<option value="${esc(x.folder)}">${esc(x.name)}（人物 ${x.stats.characters} · 情节 ${x.stats.events}）</option>`).join("");
+      r.refs.map((x) => {
+        const tail = x.ready
+          ? `（人物 ${x.stats.characters} · 情节 ${x.stats.events}）`
+          : `（半成品${(x.missing || []).length ? " · 缺" + x.missing.join("、") : ""}）`;
+        // data-name 存干净书名：选项显示文本带了「（半成品 · 缺…）」这类后缀，
+        // 挂载时若直接取 textContent，来源书名会被污染成「某某（半成品 · 缺文风档案）」
+        return `<option value="${esc(x.folder)}" data-name="${esc(x.name)}">${esc(x.name)}${esc(tail)}</option>`;
+      }).join("");
     if (!r.refs.length) {
       $("source-msg").textContent = "还没有可用的蒸馏产物，先去「知识蒸馏」页跑一本。";
+    }
+    // 从蒸馏页的「拿这本去创作」跳过来：?source=<id 或目录名>
+    const want = new URLSearchParams(location.search).get("source");
+    if (want) {
+      const hit = r.refs.find((x) => x.id === want || x.folder === want);
+      if (hit) {
+        sel.value = hit.folder;
+        await loadSourceParts();          // 直接把块读出来，不用再点「读取」
+      } else {
+        $("source-msg").textContent = "要挂的那份蒸馏没找到（可能已被删除），从上面手动选一份。";
+      }
+      history.replaceState(null, "", location.pathname);   // 刷掉参数，刷新不再重复跳
     }
   } catch (e) {
     $("source-msg").textContent = "蒸馏产物列表加载失败：" + e.message;
@@ -1251,9 +1296,10 @@ async function doMount() {
   btn.disabled = true; btn.textContent = "正在挂…";
   try {
     const id = await ensureProject();
+    const opt = $("source-job").selectedOptions[0] || {};
     const r = await API.post(`/api/workflows/${id}/material`, {
       job_id: folder, keys,
-      title: ($("source-job").selectedOptions[0] || {}).textContent || "",
+      title: opt.dataset.name || opt.textContent || "",
     });
     sourceMounted = {};
     (r.blocks || []).forEach((b) => { if (b.mounted) sourceMounted[b.key] = true; });
@@ -1418,6 +1464,9 @@ $("adapt-run").onclick = doAdapt;
 $("adapt-apply").onclick = doApplyPlan;
 initAdaptExamples();
 loadSourceJobs();
+// 上次挂着素材没开跑就刷新了页面：把「已挂 N 块」的状态接回来，
+// 否则界面显示「还没挂素材」，用户会以为白挂了、再挂一遍（还会覆盖手改）
+if (preparedId) refreshMounted();
 
 $("start").onclick = startCreate;
 $("cancel").onclick = async () => {

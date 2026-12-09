@@ -2452,10 +2452,35 @@ class NovelWorkflow:
 
         一批 3 章，每章一份。故意按章给而不是整本给：
         整本 300 章细纲 90 万字，塞进去必爆上下文，模型还会跳到别的章去写。
+
+        ★ 缺参考时要说出来（2026-12-09 修）：原来取不到就直接返回空串，
+        提示词里少一段、模型照旧往下写，用户看不出「这一批其实没参考」。
+        现在明确告诉它「这次没有，照卷规划自己编」，缺哪几章也点名。
         """
         chunks = [material.reference_outline_block(self.output_dir, no)
                   for no in range(start, end + 1)]
         text = "".join(c for c in chunks if c)
+
+        if not text.strip():
+            # 分两种「没有」，给的提示不一样 —— 混在一起说会让人以为是工具坏了：
+            #   a) 压根没挂细纲块：这一批全靠自己编
+            #   b) 挂了，但参考书章数不够 / 这几章生成失败
+            mounted_outline = any(b.get("key") == "outline" and b.get("mounted")
+                                  for b in material.status(self.output_dir))
+            if mounted_outline:
+                return (f"\n\n===== 参考细纲：第 {start}–{end} 章没有 =====\n"
+                        "参考书里取不到这几章的细纲（章数不够，或那几章生成失败）。\n"
+                        "**请按上面的卷规划与总纲自己设计**，"
+                        "但保持参考书同样的节奏与钩子密度。\n")
+            return ("\n\n===== 参考细纲：本次没有 =====\n"
+                    "这个项目没有可用的参考细纲（没挂「细纲块」）。\n"
+                    "**请按上面的卷规划与总纲自己设计本章**，不要假装有参考骨架。\n")
+
+        missing = [no for no, c in zip(range(start, end + 1), chunks) if not c]
+        if missing:
+            text += ("\n（第 " + "、".join(str(n) for n in missing)
+                     + " 章没有参考细纲，请自己设计，但保持同样的节奏与钩子密度。）\n")
+
         if len(text) > max_chars:
             text = text[:max_chars] + "\n\n……（参考细纲过长，已截断）"
         return text

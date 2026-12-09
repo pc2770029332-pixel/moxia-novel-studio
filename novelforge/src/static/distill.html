@@ -147,7 +147,13 @@ function renderProgress(d) {
 function renderFiles(jobId) {
   API.get(`/api/distill/${jobId}/files`).then((r) => {
     if (!r.files.length) { $("files").innerHTML = '<div class="empty">暂无可预览文件</div>'; return; }
-    $("files").innerHTML = r.files.map((f) => `
+    // ★ 两个板块之间原来只有一条隐形的路：蒸馏完自己想起来点顶部「小说创作」，
+    //   再在取材下拉里翻出这本书。跑完就给个按钮，省掉「下一步去哪」的猜。
+    const goBar = `<div class="kv" style="margin-bottom:8px">
+        <a class="btn" href="/create.html?source=${encodeURIComponent(jobId)}">✍️ 拿这本去创作</a>
+        <span class="hint" style="margin-left:8px">跳到创作页，自动选中这本的素材</span>
+      </div>`;
+    $("files").innerHTML = goBar + r.files.map((f) => `
       <div class="filecard">
         <div class="fc-head"><b>${esc(f.name)}</b><span class="meta">${f.size} 字节</span>
           <span class="grow"></span>
@@ -302,7 +308,9 @@ async function openJob(jobId) {
     const j = await API.get(`/api/distill/${jobId}`);
     renderProgress(j);
     renderFiles(jobId);
-    log("已打开历史蒸馏：" + j.title);
+    log("已打开蒸馏：" + j.title);
+    currentJob = jobId;
+    openStreamJob(jobId);   // 接上实时进度：从扫榜跳过来时任务可能正在跑
   } catch (e) { toast("打开失败：" + e.message, true); }
 }
 

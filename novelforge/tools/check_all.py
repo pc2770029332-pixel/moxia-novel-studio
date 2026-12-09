@@ -62,6 +62,7 @@ STEPS = [
     ("项目素材箱测试", [PY, str(TOOLS / "test_material.py")]),
     ("项目隔离测试（抓提示词）", [PY, str(TOOLS / "test_isolation.py")]),
     ("改编环节测试", [PY, str(TOOLS / "test_adapt.py")]),
+    ("蒸馏→创作接线测试（含 HTTP 层）", [PY, str(TOOLS / "test_bridge.py")]),
     ("前端页面脚本自检", [NODE, str(TOOLS / "check_pages.js")]),
 ]
 

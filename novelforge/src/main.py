@@ -32,11 +32,12 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import (FileResponse, JSONResponse, PlainTextResponse,
+                               RedirectResponse, StreamingResponse)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import api_history, config, market_scan, platforms, providers
+from . import api_history, config, fanqie_chapter, market_scan, platforms, providers
 from .distill.engine import DistillJob
 from .creation.engine import CARD_KIND_LABEL, CARD_KINDS, NovelInput, NovelWorkflow
 from .creation import adapt, material
@@ -387,12 +388,30 @@ def _rebuild_distill_job(folder: Path) -> dict[str, Any] | None:
 
 
 def _resolve_distill_folder(job_id: str) -> Path | None:
-    """按 job_id 定位蒸馏输出目录（内存任务优先，其次扫磁盘）。"""
-    job = _distill_jobs.get(job_id)
+    """定位蒸馏输出目录。三级匹配：内存任务 → 目录名 → meta.json 里的 id。
+
+    ★ 为什么必须认目录名（2026-12-09 修）：
+      取材界面（create.html）的下拉选项值来自 `/api/distill/refs` 的 `folder`
+      字段，也就是**目录名**（如「凡骨-扫榜联调测试-smjzxb」）。这里原来只比
+      `meta["id"]`（12 位 hex），于是界面上「读取素材」「挂到这本书」两个按钮
+      全部 404「蒸馏任务不存在」——功能整个是死的，但测试直接传路径，抓不到。
+
+    目录名优先于 id：目录名不随服务重启变化，也不会因为内存任务表清空而失效。
+    """
+    raw = str(job_id or "").strip()
+    if not raw:
+        return None
+    job = _distill_jobs.get(raw)
     if job:
         return Path(job.output_dir)
     if not config.DISTILL_DIR.exists():
         return None
+    # 只接受纯目录名：带路径分量的请求一律拒绝，不做「剥掉再找」的猜测
+    if raw in (".", "..") or "/" in raw or "\\" in raw or "\0" in raw:
+        return None
+    direct = config.DISTILL_DIR / raw
+    if direct.is_dir():
+        return direct
     for d in config.DISTILL_DIR.iterdir():
         if not d.is_dir() or not (d / "meta.json").exists():
             continue
@@ -400,7 +419,7 @@ def _resolve_distill_folder(job_id: str) -> Path | None:
             meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
         except Exception:
             continue
-        if meta.get("id") == job_id:
+        if meta.get("id") == raw:
             return d
     return None
 
@@ -991,31 +1010,67 @@ def list_distill_jobs() -> JSONResponse:
 # 注意：这个路由必须放在 /api/distill/{job_id} 之前，否则 "refs" 会被当成 job_id 吃掉
 @app.get("/api/distill/refs")
 def list_distill_refs() -> JSONResponse:
-    """列出所有可用于创作的蒸馏产物（有 distillation.json 的才算数）。"""
+    """列出所有能拿去创作的蒸馏产物。
+
+    ★ 判据从「有 distillation.json」改成「有任意一份可用的 md」（2026-12-09 修）：
+      distillation.json 是蒸馏的**最后一步**才写的。跑到总纲/细纲/文风都出来了、
+      只差收尾那一下崩了，目录里躺着十几万字的可用素材，原来却因为缺这一个 json
+      而在取材下拉里完全消失 —— 用户看着产物文件却挂不上，只能整本重跑。
+
+      `ready` 表示「完整」（有 distillation.json）；缺的块用 `missing` 点名，
+      界面据此标「半成品」，让人自己决定要不要用。
+
+    只做文件存在性检查，不读内容：这个接口在列表页被反复调用，几十本书
+    每本读七个 md 会把界面拖住。
+    """
     items: list[dict[str, Any]] = []
     if not config.DISTILL_DIR.exists():
         return JSONResponse({"refs": items})
+
+    # 任一存在就算「有料」；顺序即「缺什么」的提示顺序
+    usable = ("全书总纲.md", "世界观设定.md", "人物卡.md", "情节脉络.md",
+              "章节细纲.md", "文风档案.md", "量化统计.md")
+
     for d in sorted(config.DISTILL_DIR.iterdir(), reverse=True):
         if not d.is_dir():
             continue
-        dj = d / "distillation.json"
-        if not dj.exists():
-            continue
-        try:
-            data = json.loads(dj.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        meta = {}
+        have = [n for n in usable if (d / n).exists()]
+        if not have:
+            continue                      # 只有 source.md / meta.json 的目录没东西可给
+
+        meta: dict[str, Any] = {}
         if (d / "meta.json").exists():
             try:
                 meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
             except Exception:
                 meta = {}
+
+        dj = d / "distillation.json"
+        data: dict[str, Any] = {}
+        if dj.exists():
+            try:
+                data = json.loads(dj.read_text(encoding="utf-8"))
+            except Exception:
+                data = {}
+
+        # 缺什么：只报「本该有却没有」的，不报「用户本来就没要」的
+        missing: list[str] = []
+        if "全书总纲.md" not in have:
+            missing.append("全书总纲")
+        if not any(n in have for n in ("文风档案.md", "量化统计.md")):
+            missing.append("文风档案")
+        grain = meta.get("outline_grain", 1)
+        if grain not in (0,) and "章节细纲.md" not in have and not (data.get("chapter_outlines")):
+            missing.append("章节细纲")
+
         items.append({
-            "path": str(dj),
+            "path": str(dj) if dj.exists() else "",
+            "id": meta.get("id") or "",
             "name": meta.get("title") or d.name,
             "folder": d.name,
             "created_at": meta.get("created_at", ""),
+            "ready": dj.exists(),
+            "missing": missing,
             "stats": {
                 "characters": len(data.get("characters") or {}),
                 "events": len(data.get("events") or []),
@@ -2103,6 +2158,36 @@ async def market_categories(gender: int = 1) -> JSONResponse:
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"拿不到番茄分类表：{exc}") from exc
     return JSONResponse({"gender": gender, "categories": cats})
+
+
+@app.get("/api/market/book/{book_id}/chapters")
+async def market_book_chapters(book_id: str, n: int = 10, content: int = 1) -> JSONResponse:
+    """扫榜里点开一本书，看它前 N 章的正文。
+
+    扫榜本身只存书目元信息（一本几百字），正文一律现抓 —— 一轮扫几百本，
+    把正文落库既没必要也扛不住，而且扫榜要回答的是「写什么题材」，
+    不是「这本写得好不好」。读完题材再来看正文，是两步。
+
+    ⚠️ 番茄未登录只给前 10 章全文（每章 2000 字上下）；第 11 章起接口照返 200，
+    但正文只有开头一两百字，`is_preview` 会把这个区别标出来，别当成抓失败。
+    `content=0` 只回章名和字数，不拖正文。
+    """
+    try:
+        data = await fanqie_chapter.fetch_free_chapters(
+            book_id, n=n, include_content=bool(content))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"抓不到这本书的章节：{exc}") from exc
+    return JSONResponse(data)
+
+
+@app.get("/api/market/book/{book_id}/chapters.txt")
+async def market_book_chapters_text(book_id: str, n: int = 10) -> PlainTextResponse:
+    """同一份内容的纯文本版 —— 存成 txt，或者整段丢给 AI 看。"""
+    try:
+        data = await fanqie_chapter.fetch_free_chapters(book_id, n=n, include_content=True)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"抓不到这本书的章节：{exc}") from exc
+    return PlainTextResponse(fanqie_chapter.render_text(data))
 
 
 @app.get("/api/market/scans")
