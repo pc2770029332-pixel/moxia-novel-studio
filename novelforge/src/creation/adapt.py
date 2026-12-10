@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -132,17 +133,30 @@ def render_plan_md(plan: dict) -> str:
 
 
 # ---------------------------------------------------------------- 调用
-async def _chat(wf, step: str, messages: list[dict], *, tries: int = 3,
-                json_mode: bool = False) -> str:
+async def _chat(wf, step: str, messages: list[dict], *, tries: int = 3) -> str:
     """带退避的单次调用。
 
     第三方网关会毫无征兆回 502。改编一次要连调三次，任何一次挂掉整份方案就废了，
     所以这里必须重试，不能像普通步骤那样「失败就算了」。
+
+    ★ 必须走流式（2026-12-10 修，踩过真机）：
+      网关前面挂的是 Cloudflare，有 **120 秒 Proxy Read Timeout**。非流式请求
+      只要模型 120 秒内没吐完整个响应，一律回 524，重试也只是白等 ——
+      实测三次共 384.8 秒全挂，项目里连「改编」目录都没建出来。
+      流式只要持续有数据就不会触发这个超时（其他环节早就走流式，只有改编漏了）。
+      代价是丢掉 `json_mode`（`chat_stream` 不支持），JSON 的约束改由提示词
+      里那句「只输出一个 JSON 对象」+ `_loads_loose` 的容错解析兜底。
     """
     last: Exception | None = None
     for i in range(tries):
         try:
-            return await wf.llm.chat(wf._cfg(step), messages, json_mode=json_mode, role=step)
+            chunks: list[str] = []
+            async for delta in wf.llm.chat_stream(wf._cfg(step), messages, role=step):
+                chunks.append(delta)
+            text = "".join(chunks).strip()
+            if not text:
+                raise RuntimeError(f"{step} 返回为空")
+            return text
         except Exception as exc:
             last = exc
             if i < tries - 1:
@@ -202,7 +216,7 @@ async def run_adapt(wf, opinions: str, chapters: int, words_per_chapter: int) ->
             opinions=opinions, chapters=chapters, words_per_chapter=words_per_chapter,
             total_words=total_words,
             material=material.all_blocks_for_adapt(wf.output_dir))},
-    ], json_mode=True)
+    ])
     plan = _loads_loose(plan_raw)
     if not isinstance(plan, dict):
         raise ValueError("改编方案不是 JSON 对象，请重跑")

@@ -556,8 +556,10 @@ class LLMClient:
             pass
 
     # ---------- 单次请求（无重试） ----------
-    async def _stream_one_shot(self, cfg: LLMConfig, messages: list[dict[str, str]]) -> AsyncIterator[str]:
-        payload = self._payload(cfg, messages, stream=True, json_mode=False)
+    async def _stream_one_shot(
+        self, cfg: LLMConfig, messages: list[dict[str, str]], *, json_mode: bool = False
+    ) -> AsyncIterator[str]:
+        payload = self._payload(cfg, messages, stream=True, json_mode=json_mode)
         headers = self._headers(cfg, stream=True)
         url = self._endpoint(cfg)
         saw_content = False
@@ -611,11 +613,13 @@ class LLMClient:
         if not saw_content:
             raise RetryableError("流式响应未返回任何正文（可能 max_tokens 过小、模型名不被支持或网关改写）")
 
-    async def _stream_with_retry(self, cfg: LLMConfig, messages: list[dict[str, str]]) -> AsyncIterator[str]:
+    async def _stream_with_retry(
+        self, cfg: LLMConfig, messages: list[dict[str, str]], *, json_mode: bool = False
+    ) -> AsyncIterator[str]:
         started = False
         for attempt in range(cfg.retries + 1):
             try:
-                async for text in self._stream_one_shot(cfg, messages):
+                async for text in self._stream_one_shot(cfg, messages, json_mode=json_mode):
                     started = True
                     yield text
                 return
@@ -708,6 +712,7 @@ class LLMClient:
         messages: list[dict[str, str]],
         *,
         role: str = "",
+        json_mode: bool = False,
     ) -> AsyncIterator[str]:
         cfgs = [c for c in (config, getattr(config, "fallback", None)) if isinstance(c, LLMConfig)]
         if not cfgs:
@@ -718,7 +723,7 @@ class LLMClient:
         for cfg in cfgs:
             yielded = False
             try:
-                async for text in self._stream_with_retry(cfg, messages):
+                async for text in self._stream_with_retry(cfg, messages, json_mode=json_mode):
                     yielded = True
                     yield text
                 if role == "test":

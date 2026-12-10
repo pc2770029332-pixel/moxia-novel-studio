@@ -120,10 +120,7 @@ class FakeLLM:
         self.calls: list[str] = []
         self.prompts: dict[str, list[str]] = {}
 
-    async def chat(self, cfg, messages, *, json_mode=False, role=""):
-        self.calls.append(role)
-        self.prompts.setdefault(role, []).append(
-            "\n".join(m.get("content", "") for m in messages))
+    def reply_for(self, role: str) -> str:
         if role == "adapt_plan":
             return self.plan
         if role == "adapt_setting":
@@ -132,10 +129,19 @@ class FakeLLM:
             return self.structure
         return "（未预期的角色）"
 
+    async def chat(self, cfg, messages, *, json_mode=False, role=""):
+        self.calls.append(role)
+        self.prompts.setdefault(role, []).append(
+            "\n".join(m.get("content", "") for m in messages))
+        return self.reply_for(role)
+
     async def chat_stream(self, cfg, messages, role=None, **kw):
+        # 改编现在走流式（非流式会撞网关 120 秒 Proxy Read Timeout，见 adapt._chat），
+        # 替身必须跟着按 role 分片产出，否则测的就不是真实调用路径了。
+        self.calls.append(role or "")
         self.prompts.setdefault(role or "", []).append(
             "\n".join(m.get("content", "") for m in messages))
-        yield self.reply if hasattr(self, "reply") else "假正文。"
+        yield self.reply_for(role or "")
 
     async def close(self):
         pass
@@ -229,14 +235,18 @@ async def test_missing_sections(tmp: Path) -> None:
 
     # 重试版更全 → 用重试版
     class BetterLLM(FakeLLM):
-        async def chat(self, cfg, messages, *, json_mode=False, role=""):
-            self.calls.append(role)
+        async def chat_stream(self, cfg, messages, role=None, **kw):
+            self.calls.append(role or "")
+            self.prompts.setdefault(role or "", []).append(
+                "\n".join(m.get("content", "") for m in messages))
             if role == "adapt_setting":
                 # 第一次给残缺版，第二次给完整版
                 if self.calls.count("adapt_setting") == 1:
-                    return bad
-                return GOOD_SETTING
-            return await super().chat(cfg, messages, json_mode=json_mode, role=role)
+                    yield bad
+                    return
+                yield GOOD_SETTING
+                return
+            yield self.reply_for(role or "")
 
     fake2 = BetterLLM()
     proj.llm = fake2
@@ -280,9 +290,9 @@ async def test_preconditions(tmp: Path) -> None:
     MAT.mount(proj.output_dir, SRC, title="补齐")
 
     class BadJsonLLM(FakeLLM):
-        async def chat(self, cfg, messages, *, json_mode=False, role=""):
-            self.calls.append(role)
-            return "抱歉，我无法完成这个请求。"
+        async def chat_stream(self, cfg, messages, role=None, **kw):
+            self.calls.append(role or "")
+            yield "抱歉，我无法完成这个请求。"
 
     proj.llm = BadJsonLLM()
     try:
