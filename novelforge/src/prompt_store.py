@@ -95,7 +95,7 @@ LABELS: dict[str, dict[str, str]] = {
     },
     "distill": {
         "extract": "逐块抽取",
-        "merge": "滚动合并",
+        "merge": "实体去重",
         "finalize": "卡片成稿",
         "overview": "总览导读",
         "digest_cast": "总纲·人物篇",
@@ -138,7 +138,7 @@ VARS: dict[str, dict[str, list[str]]] = {
     },
     "distill": {
         "extract":  ["title", "depth", "marker", "chunk"],
-        "merge":    ["state", "batch"],
+        "merge":    ["n_items", "items", "candidates"],
         "finalize": ["category", "title", "content"],
         "overview": ["title", "depth", "n_chars", "n_events", "n_world", "n_themes", "preview"],
         "digest_cast":  ["title", "n_chars", "n_events", "characters", "events"],

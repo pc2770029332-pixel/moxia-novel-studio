@@ -778,11 +778,11 @@ def test_prompt_store() -> None:
 
         # 保存 + 持久化：同路径重新加载后改动还在
         P.save("creation", "writer", "SYS2", "重写 {chapter_no}")
-        P.save("distill", "merge", "MSYS", "合并 {state}")
+        P.save("distill", "merge", "MSYS", "去重 {items}")
         P.load_prompts(f)
         check(P.get_all()["creation"]["writer"]["user"] == "重写 {chapter_no}",
               "创作·保存后落盘，重新加载改动仍在")
-        check(P.get_all()["distill"]["merge"]["user"] == "合并 {state}",
+        check(P.get_all()["distill"]["merge"]["user"] == "去重 {items}",
               "蒸馏·保存后落盘，重新加载改动仍在")
 
         # 只落盘「被改过的环节」：没改过的不该写进文件，否则以后优化出厂提示词用户享用不到
@@ -921,13 +921,33 @@ async def test_prompts_take_effect() -> None:
             check(captured[0][0] == "distiller" and captured[0][1] is True,
                   "蒸馏：抽取仍按 distiller 角色、json_mode 发送（改提示词不影响调用方式）")
 
-            P.save("distill", "merge", "自定义合并系统提示词MMM", "合并 {state} 和 {batch}")
-            await job._llm_merge([{"characters": [{"name": "赵六"}], "events": [],
-                                  "world": [], "themes": []}])
+            # 合并（实体去重）：2026-12-10 起只让模型回「编号→编号」，不再让它誊写整份状态。
+            # 这里同样要抓实际发出去的提示词——否则「改了提示词不生效」这种问题看不出来。
+            P.save("distill", "merge", "自定义合并系统提示词MMM",
+                   "去重 {n_items} 条：{items} / {candidates}")
+            # 必须先有一条旧人物：没有候选时按设计不发请求（省一次调用），那样就抓不到提示词了
+            job.state.characters = {"张三": {"name": "张三", "role": "主角",
+                                             "traits": ["冷静"], "events": []}}
+
+            class StubMerge:
+                async def chat(self, cfg, messages, json_mode=False, role=None, **kw):
+                    captured.append((role, json_mode, messages))
+                    return '{"matches": [{"id": 0, "candidate": "c0"}]}'
+
+                async def close(self):
+                    pass
+
+            job.llm = StubMerge()
+            await job._llm_merge([{"characters": [{"name": "张三丰", "role": "",
+                                                   "traits": ["飘逸"], "events": []}],
+                                   "events": [], "world": [], "themes": []}])
             check(captured[-1][2][0]["content"] == "自定义合并系统提示词MMM",
                   "蒸馏：改过的合并 system 提示词真的发给了模型")
-            check(captured[-1][2][1]["content"].startswith("合并 {"),
-                  "蒸馏：合并 user 模板拿到了 state / batch 实际内容")
+            merge_user = captured[-1][2][1]["content"]
+            check(merge_user.startswith("去重 1 条：") and "张三丰" in merge_user and "c0" in merge_user,
+                  "蒸馏：合并 user 模板拿到了 items / candidates 实际内容")
+            check("张三丰" not in job.state.characters and "张三" in job.state.characters,
+                  "蒸馏：模型回的编号被真的执行了（新写法并进旧条目）")
 
             # 两组互不串味：改创作不该影响蒸馏发出去的内容
             check("自定义润色系统提示词XYZ" not in "\n".join(m["content"] for m in captured[-1][2]),
