@@ -95,7 +95,7 @@ LABELS: dict[str, dict[str, str]] = {
     },
     "distill": {
         "extract": "逐块抽取",
-        "merge": "滚动合并",
+        "merge": "实体去重",
         "finalize": "卡片成稿",
         "overview": "总览导读",
         "digest_cast": "总纲·人物篇",
@@ -138,7 +138,7 @@ VARS: dict[str, dict[str, list[str]]] = {
     },
     "distill": {
         "extract":  ["title", "depth", "marker", "chunk"],
-        "merge":    ["state", "batch"],
+        "merge":    ["n_items", "items", "candidates"],
         "finalize": ["category", "title", "content"],
         "overview": ["title", "depth", "n_chars", "n_events", "n_world", "n_themes", "preview"],
         "digest_cast":  ["title", "n_chars", "n_events", "characters", "events"],
@@ -253,6 +253,14 @@ def load_prompts(path) -> None:
                 if not isinstance(val, dict) or step not in DEFAULTS[group]:
                     continue
                 dflt = DEFAULTS[group][step]
+                if group == "distill" and step == "merge":
+                    user_template = str(val.get("user", dflt["user"]))
+                    if "{state}" in user_template or "{batch}" in user_template:
+                        # The old full-state merge contract cannot be safely adapted
+                        # to candidate IDs. Fall back to the new contract instead of
+                        # sending literal, unfilled placeholders to the model.
+                        print("忽略了旧版「滚动合并」提示词，已使用新版实体去重提示词")
+                        continue
                 overrides[group][step] = {
                     "system": str(val.get("system", dflt["system"])),
                     "user": str(val.get("user", dflt["user"])),

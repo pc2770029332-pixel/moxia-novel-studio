@@ -29,7 +29,7 @@ from ..llm_client import LLMClient, LLMConfig
 # 同 creation/engine.py：常量在 ./prompts.py，运行时统一走 prompt_store
 # （用户在提示词页改过的内容在那儿，改完即时生效）。
 from .. import prompt_store as prompts
-from . import style_stats
+from . import dedupe, style_stats
 
 _CHAPTER_RE = re.compile(
     r"(?m)^[ \t]*(?:#{1,3}[ \t]*)?(?:第\s*[一二三四五六七八九十百千0-9]+\s*[章卷部篇集回]|"
@@ -77,6 +77,17 @@ def _now() -> str:
 
 # 抽取阶段的并发上限：块与块之间无依赖，串行跑 300 章就是 300 次顺序等待
 EXTRACT_CONCURRENCY = 6
+
+# 实体去重的三个旋钮（2026-12-10 加）。改之前先看 src/distill/dedupe.py 顶部注释。
+#   PLAN_CANDIDATES 每条新增最多带几个候选——给多了模型容易乱点，给少了会漏
+#   PLAN_FLOOR      候选的相似度门槛——宁宽勿严，判定交给模型
+#   PLAN_MAX_ITEMS  单次请求最多带几条新增——把**输入**也封顶（旧版输入无上限，
+#                   一批 12 章能抽出一百多条世界观，累积到几十万字）
+PLAN_MAX_ITEMS = 60
+PLAN_CANDIDATES = 5
+PLAN_FLOOR = 0.45
+MERGE_RETRY_DELAYS = (0, 2, 6)
+MERGE_MAX_TOKENS = 4096
 
 
 def _loads_loose(raw: str) -> Any:
@@ -356,35 +367,144 @@ class DistillJob:
             return {}
 
     async def _llm_merge(self, batch: list[dict[str, Any]]) -> None:
-        """先做确定性合并保底，再尝试 LLM 整合；LLM 结果不完整则丢弃。
+        """先做确定性合并保底，再做「候选去重」——只让模型判断，不让它誊写。
 
-        旧版是替换语义：把完整 state JSON 塞进 prompt，随着蒸馏推进必然超过
-        max_tokens，输出被截断后可能「解析成功但内容残缺」，几十章的积累被
-        一次性覆盖且没有任何提示。
+        ★ 2026-12-10 重写（旧版是这次事故的根源，别改回去）：
+          旧版把「当前累计的全部状态」塞进提示词，要求模型输出「合并后的
+          **完整**状态 JSON」。跑到 200 章时输入约 60 万字，还要求它把 60 万字
+          原样吐回来——任何模型的单次输出上限都只有 8k~32k token，于是每次
+          合并都失败（中转站等不到结果回 502，或输出截断后过不了完整度检查），
+          状态退化成纯追加：同一个人好几种写法，世界观条目从不合并。
+          现在的输出只有「编号 → 编号」几十行，规模恒定。详见 src/distill/dedupe.py。
         """
+        before_chars = list(self.state.characters)
+        before_world = list(self.state.world)
+        before_themes = list(self.state.themes)
+
         for ex in batch:
             self.state.merge_extract(ex)
-        n_chars, n_events = len(self.state.characters), len(self.state.events)
-        try:
-            raw = await self.llm.chat(
-                self._cfg(),
-                [{"role": "system", "content": prompts.system("merge", "distill")},
-                 {"role": "user", "content": prompts.user("merge", "distill",
-                     state=json.dumps(self.state.to_dict(), ensure_ascii=False),
-                     batch=json.dumps(batch, ensure_ascii=False))}],
-                json_mode=True, role="distiller")
-            data = _loads_loose(raw)
-            if not isinstance(data, dict):
-                raise ValueError("合并结果不是 JSON 对象")
-            new = DistillState.from_dict(data)
-            # 合并是累加语义，结果显著变少 = 输出被截断，宁可不要
-            if len(new.characters) < n_chars * 0.8 or len(new.events) < n_events * 0.8:
-                raise ValueError(
-                    f"合并结果不完整（人物 {n_chars}→{len(new.characters)}、"
-                    f"事件 {n_events}→{len(new.events)}），已保留确定性合并结果")
-            self.state = new
-        except Exception as exc:
-            await self._emit("warn", {"message": f"LLM 整合未采用（{exc}），已用确定性合并，内容不受影响。"})
+
+        seen = set(before_chars)
+        new_chars = [k for k in self.state.characters if k not in seen]
+        seen_w = set(before_world)
+        new_world = [w for w in self.state.world if w not in seen_w]
+        seen_t = set(before_themes)
+        new_themes = [t for t in self.state.themes if t not in seen_t]
+
+        # 三类分开调用：一类失败不连累另外两类（人物最重要，通常也最先跑）
+        errors: list[str] = []
+        for kind, new_items, pool, label in (
+            ("characters", new_chars, before_chars, "人物"),
+            ("world", new_world, before_world, "世界观"),
+            ("themes", new_themes, before_themes, "主题"),
+        ):
+            if not new_items or not pool:
+                continue
+            try:
+                await self._dedupe_category(kind, new_items, pool)
+            except Exception as exc:
+                errors.append(f"{label}：{exc}")
+        if errors:
+            await self._emit("warn", {"message":
+                "LLM 去重未采用（" + "；".join(errors) + "），已保留确定性合并结果，内容不受影响。"})
+
+    async def _dedupe_category(self, kind: str, new_items: list[str], pool: list[str]) -> None:
+        """对一个类别做候选去重：脚本挑候选 → 模型只回编号 → 脚本执行合并。"""
+        index = dedupe.CandidateIndex(pool)
+        for start in range(0, len(new_items), PLAN_MAX_ITEMS):
+            chunk = new_items[start:start + PLAN_MAX_ITEMS]
+            item_lines: list[str] = []
+            cand_lines: list[str] = []
+            keymap: dict[str, str] = {}      # "c3" -> 候选原文（用于真合并）
+            seq = 0
+            for i, item in enumerate(chunk):
+                hint = self._entry_hint(kind, item)
+                item_lines.append(f"{i}. {item}" + (f"（{hint}）" if hint else ""))
+                picks = index.pick(item, k=PLAN_CANDIDATES, floor=PLAN_FLOOR)
+                if not picks:
+                    # 没有候选也要占一行：模型必须为每个 id 给结果，漏 id 会打乱对齐
+                    cand_lines.append(f"[新增 {i}] {item}\n  （无相似候选，直接填 null）")
+                    continue
+                cand_lines.append(f"[新增 {i}] {item}")
+                for p in picks:
+                    key = f"c{seq}"
+                    seq += 1
+                    keymap[key] = p.text
+                    cand_lines.append(f"  {key}. {p.text}")
+            if not keymap:
+                continue    # 整批都没有候选 → 不可能有重复，这一次不花钱
+            cfg = self._cfg()
+            if not cfg.max_tokens or cfg.max_tokens > MERGE_MAX_TOKENS:
+                # This step returns only numbered decisions. A very large general
+                # distiller token limit can itself make otherwise valid gateways reject it.
+                cfg.max_tokens = MERGE_MAX_TOKENS
+            messages = [
+                {"role": "system", "content": prompts.system("merge", "distill")},
+                {"role": "user", "content": prompts.user("merge", "distill",
+                    n_items=len(chunk),
+                    items="\n".join(item_lines),
+                    candidates="\n".join(cand_lines))},
+            ]
+            last_error: Exception | None = None
+            for attempt, delay in enumerate(MERGE_RETRY_DELAYS):
+                if delay:
+                    await asyncio.sleep(delay)
+                try:
+                    raw = await self.llm.chat(
+                        cfg, messages, json_mode=True, role="distiller")
+                    data = _loads_loose(raw)
+                    rows = data.get("matches") if isinstance(data, dict) else None
+                    if not isinstance(rows, list):
+                        raise ValueError("去重结果不是预期结构（缺 matches 数组）")
+                    self._apply_matches(kind, chunk, keymap, rows)
+                    last_error = None
+                    break
+                except Exception as exc:
+                    last_error = exc
+                    if attempt < len(MERGE_RETRY_DELAYS) - 1:
+                        await self._emit("warn", {"message":
+                            f"{kind} 去重请求失败，第 {attempt + 1} 次后重试：{exc}"})
+            if last_error is not None:
+                raise last_error
+
+    def _apply_matches(self, kind: str, chunk: list[str], keymap: dict[str, str],
+                       rows: list[Any]) -> None:
+        """执行模型给出的合并决定。填错/超范围/指向自己，一律跳过（不报错）。"""
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            try:
+                idx = int(row.get("id"))
+            except (TypeError, ValueError):
+                continue
+            key = str(row.get("candidate") or "").strip()
+            if key not in keymap or not (0 <= idx < len(chunk)):
+                continue
+            src, dst = chunk[idx], keymap[key]
+            if src == dst:
+                continue
+            if kind == "characters":
+                dedupe.merge_character(self.state.characters, keep=dst, drop=src)
+            else:
+                current = self.state.world if kind == "world" else self.state.themes
+                merged = dedupe.merge_text_list(current, keep=dst, drop=src)
+                if merged is not current:
+                    setattr(self.state, kind, merged)
+
+    def _entry_hint(self, kind: str, item: str) -> str:
+        """给模型看的补充信息。人物要带上身份/特征，否则「李云」和「李云飞」
+        只看名字判断不了；世界观/主题是一整句话，本身已经够。"""
+        if kind != "characters":
+            return ""
+        c = self.state.characters.get(item) or {}
+        parts: list[str] = []
+        role = (c.get("role") or "").strip()
+        if role:
+            parts.append(f"身份：{role}")
+        traits = "、".join((c.get("traits") or [])[:3])
+        if traits:
+            parts.append(f"特征：{traits}")
+        return "｜".join(parts)
 
     # ---------- 终稿 ----------
     def _render_world(self) -> str:
