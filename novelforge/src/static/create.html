@@ -511,7 +511,7 @@ function renderSummary() {
     curWfId = ""; currentChapter = null; chapterDirty = false; chapterRequest++;
     pendingChapterEdits = {}; lastFeedback = "";
     resetSourceUI();
-    try { localStorage.removeItem(PREPARED_KEY); localStorage.removeItem(SETUP_DRAFT_KEY); } catch (e) {}
+    clearSetupDraft();
     fillForm({ title: "", genre: "玄幻", premise: "", theme: "", audience: "", style: "", pov: "", taboo: "", extra: "", reference: "", total_words: 100000, words_per_chapter: 2000, volume_words: 100000, batch_size: 3, platform: "fanqie", outline_mode: "ai", skip_volume_review: false, skip_outline_review: false, skip_body_review: false });
     pendingCards = []; renderCards();
     $("reader-edit").value = ""; $("reader-preview").textContent = "选择左侧章节查看正文";
@@ -943,6 +943,7 @@ async function startCreate() {
         });
     preparedId = "";
     try { localStorage.removeItem(PREPARED_KEY); localStorage.removeItem(SETUP_DRAFT_KEY); } catch (e) {}
+    if (r.workflow_id) API.del(`/api/workflows/${r.workflow_id}/draft`).catch(() => {});
     pendingCards = []; editingCardId = null; renderCards();
     setView("running");   // 开跑了就把表单收起来，版面让给进度
     openWF(r.workflow_id);
@@ -1454,6 +1455,7 @@ async function doAdapt() {
   }, 2000);
   try {
     const id = await ensureProject();
+    flushSetupDraft();   // 先落盘：哪怕后面网关超时，意见也不会跟着没
     const r = await API.post(`/api/workflows/${id}/adapt`, {
       opinions,
       chapters: Number($("adapt-chapters").value) || 0,
@@ -1554,29 +1556,81 @@ async function loadSavedPlan() {
   } catch (e) { /* 没方案 / 项目已被删：安静跳过，不打扰 */ }
 }
 
+// 草稿存两处：localStorage（快）+ 服务端 draft.json（稳）。
+// 2026-12-10 的教训：意见只活在浏览器内存里，页面一刷新就没了，救不回来。
+let draftReady = false;        // 恢复完成前不写，否则空表单会盖掉好草稿
+let draftHadOpinions = false;  // 已有的草稿里本来就有意见
+let draftGuardUntil = 0;       // 这段时间内不拿空意见覆盖已有意见
+let draftTimer = null;
+
+function draftSnapshot() {
+  return {
+    input: currentInput(),
+    opinions: $("adapt-opinions").value,
+    chapters: Number($("adapt-chapters").value) || 0,
+    words: Number($("adapt-wpc").value) || 0,
+  };
+}
+
+function flushSetupDraft() {
+  // 点「生成方案」「开始创作」这种关键动作前，立刻落一次盘，不等 600ms 防抖
+  if (!draftReady || !preparedId) return;
+  clearTimeout(draftTimer);
+  API.post(`/api/workflows/${preparedId}/draft`, draftSnapshot()).catch(() => {});
+}
+
+function clearSetupDraft() {
+  const pid = preparedId;
+  try { localStorage.removeItem(PREPARED_KEY); localStorage.removeItem(SETUP_DRAFT_KEY); } catch (e) {}
+  if (pid) API.del(`/api/workflows/${pid}/draft`).catch(() => {});
+}
+
 function saveSetupDraft() {
-  if (state && state.current_step) return;
+  if (!draftReady) return;                    // 还在恢复，别拿空表单覆盖
+  if (state && state.current_step) return;     // 跑起来了，表单归 AI 管
+  const data = draftSnapshot();
+  // 刚加载完的一小段时间里，如果意见是空的但原本有内容，
+  // 大概率是恢复失败（断网/接口报错），别把好草稿冲掉
+  if (!data.opinions.trim() && draftHadOpinions && Date.now() < draftGuardUntil) return;
   try {
-    localStorage.setItem(SETUP_DRAFT_KEY, JSON.stringify({
-      project: preparedId, input: currentInput(), opinions: $("adapt-opinions").value,
-      chapters: $("adapt-chapters").value, words: $("adapt-wpc").value,
-    }));
+    localStorage.setItem(SETUP_DRAFT_KEY, JSON.stringify({ project: preparedId, ...data }));
   } catch (e) {}
+  if (!preparedId) return;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => {
+    API.post(`/api/workflows/${preparedId}/draft`, data).catch(() => {});
+  }, 600);
 }
 
 async function restoreSetupDraft() {
+  let local = null;
+  try { local = JSON.parse(localStorage.getItem(SETUP_DRAFT_KEY) || "null"); } catch (e) {}
+  let remote = null;
+  if (preparedId) {
+    try {
+      const r = await API.get(`/api/workflows/${preparedId}/draft`);
+      remote = r && r.draft;
+    } catch (e) {}
+  }
   try {
-    const saved = JSON.parse(localStorage.getItem(SETUP_DRAFT_KEY) || "null");
-    if (saved && saved.project === preparedId) {
-      fillForm(saved.input || {});
-      $("adapt-opinions").value = saved.opinions || "";
-      $("adapt-chapters").value = saved.chapters || 24;
-      $("adapt-wpc").value = saved.words || 2500;
+    const same = local && local.project === preparedId ? local : null;
+    // 服务端优先（换浏览器、清缓存都还在）；没有再看本地
+    const src = (remote && remote.saved_at) ? remote : same;
+    if (src) {
+      fillForm(src.input || {});
+      $("adapt-opinions").value = src.opinions || "";
+      $("adapt-chapters").value = src.chapters || 24;
+      $("adapt-wpc").value = src.words || 2500;
+      draftHadOpinions = Boolean((src.opinions || "").trim());
     } else if (preparedId) {
       const wf = await API.get(`/api/workflows/${preparedId}`);
       if (!wf.current_step) fillForm(wf.input || {});
     }
-  } catch (e) {}
+  } catch (e) {
+  } finally {
+    draftReady = true;
+    draftGuardUntil = Date.now() + 8000;
+  }
 }
 document.addEventListener("input", (e) => {
   if (e.target.closest && e.target.closest("#setup-card, #adapt-card")) saveSetupDraft();

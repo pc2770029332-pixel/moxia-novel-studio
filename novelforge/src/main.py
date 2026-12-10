@@ -2052,6 +2052,80 @@ def read_material_block(workflow_id: str, key: str) -> JSONResponse:
     return JSONResponse({"key": key, "content": text, "chars": len(text)})
 
 
+# ---------------------------------------------------------------- 表单草稿
+class DraftPayload(BaseModel):
+    """创作准备页的草稿：表单 + 改编意见。
+
+    为什么要有这个接口：意见框原来只活在浏览器内存里（20:32 之前连 localStorage 都没存），
+    用户写半小时的意见，页面一刷新就没了 —— 2026-12-10 真出过这事，找不回来。
+    现在每次输入都落进项目目录的 draft.json，换浏览器、清缓存、断电都还在。
+    """
+    input: dict | None = None
+    opinions: str = ""
+    chapters: int | None = None
+    words: int | None = None
+
+
+def _draft_path(wf) -> str:
+    return os.path.join(wf.output_dir, "draft.json")
+
+
+@app.get("/api/workflows/{workflow_id}/draft")
+def get_draft(workflow_id: str) -> JSONResponse:
+    """读草稿。没有就返回 draft: null，不是 404 —— 界面好处理。"""
+    wf = _workflows.get(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="工作流不存在")
+    p = _draft_path(wf)
+    if not os.path.isfile(p):
+        return JSONResponse({"draft": None})
+    try:
+        with open(p, encoding="utf-8") as f:
+            return JSONResponse({"draft": json.load(f)})
+    except Exception:
+        return JSONResponse({"draft": None})
+
+
+@app.post("/api/workflows/{workflow_id}/draft")
+def save_draft(workflow_id: str, payload: DraftPayload) -> JSONResponse:
+    """存草稿。先写 .tmp 再原子替换，避免写一半断电留下半截 JSON。"""
+    wf = _workflows.get(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="工作流不存在")
+    data = {
+        "input": payload.input or {},
+        "opinions": payload.opinions or "",
+        "chapters": payload.chapters or 0,
+        "words": payload.words or 0,
+        "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    p = _draft_path(wf)
+    tmp = p + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, p)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"草稿保存失败：{exc}") from exc
+    return JSONResponse({"ok": True, "saved_at": data["saved_at"]})
+
+
+@app.delete("/api/workflows/{workflow_id}/draft")
+def clear_draft(workflow_id: str) -> JSONResponse:
+    """开写/新建作品后把草稿清掉，免得下次打开又冒出上一次的意见。"""
+    wf = _workflows.get(workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="工作流不存在")
+    p = _draft_path(wf)
+    for f in (p, p + ".tmp"):
+        try:
+            if os.path.isfile(f):
+                os.remove(f)
+        except Exception:
+            pass
+    return JSONResponse({"ok": True})
+
+
 @app.get("/api/distill/{job_id}/parts")
 def get_distill_parts(job_id: str) -> JSONResponse:
     """看一份蒸馏产物能拆出哪几块（给「取材」界面的复选框用）。
