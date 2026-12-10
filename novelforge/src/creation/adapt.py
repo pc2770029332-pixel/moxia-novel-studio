@@ -209,6 +209,7 @@ async def run_adapt(wf, opinions: str, chapters: int, words_per_chapter: int) ->
     total_words = chapters * words_per_chapter
     src_title = (material.load_index(wf.output_dir).get("source") or {}).get("title") or "参考书"
 
+    wf.adapt_phase = "第 1/3 步，生成新书方案"
     await wf._emit("warn", {"message": "开始改编：正在出方案（第 1/3 步）…"})
     plan_raw = await _chat(wf, "adapt_plan", [
         {"role": "system", "content": prompts.system("adapt_plan", "creation")},
@@ -228,6 +229,7 @@ async def run_adapt(wf, opinions: str, chapters: int, words_per_chapter: int) ->
     plan["created_at"] = _now()
     plan["opinions"] = opinions
 
+    wf.adapt_phase = "第 2/3 步，设计设定与人物"
     await wf._emit("warn", {"message": "方案已出，正在写新书的设定与人物（第 2/3 步）…"})
     plan_text = json.dumps({k: plan.get(k) for k in
                             ("title", "genre", "theme", "premise", "audience", "style",
@@ -243,6 +245,7 @@ async def run_adapt(wf, opinions: str, chapters: int, words_per_chapter: int) ->
     ]
     plan["new_setting"], miss1 = await _md_step(wf, "adapt_setting", setting_msg, PLAN_SECTIONS)
 
+    wf.adapt_phase = "第 3/3 步，重排主线结构"
     await wf._emit("warn", {"message": "设定写好了，正在重排主线结构（第 3/3 步）…"})
     struct_msg = [
         {"role": "system", "content": prompts.system("adapt_structure", "creation")},

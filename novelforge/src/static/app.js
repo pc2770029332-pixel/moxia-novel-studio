@@ -2,54 +2,40 @@
 function $(id) { return document.getElementById(id); }
 
 const API = {
-  async get(url) {
-    const r = await fetch(url);
-    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
-    return r.json();
-  },
-  async post(url, body) {
-    const r = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body || {}),
-    });
+  async request(method, url, body) {
+    const options = { method };
+    if (body !== undefined) {
+      options.headers = { "Content-Type": "application/json" };
+      options.body = JSON.stringify(body || {});
+    }
+    let r;
+    try { r = await fetch(url, options); }
+    catch (e) { throw new Error("连接不上 NovelForge，请确认服务已启动后重试"); }
     if (!r.ok) {
-      let msg = r.statusText;
-      try { msg = (await r.json()).detail || msg; } catch (e) {}
+      let msg = `请求失败（${r.status}）`;
+      try {
+        const data = await r.json();
+        if (typeof data.detail === "string") msg = data.detail;
+        else if (Array.isArray(data.detail)) msg = data.detail.map((item) => item.msg || "输入格式有误").join("，");
+      } catch (e) {}
       throw new Error(msg);
     }
     return r.json();
   },
-  async del(url) {
-    const r = await fetch(url, { method: "DELETE" });
-    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
-    return r.json();
-  },
-  async put(url, body) {
-    const r = await fetch(url, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body || {}),
-    });
-    if (!r.ok) {
-      let msg = r.statusText;
-      try { msg = (await r.json()).detail || msg; } catch (e) {}
-      throw new Error(msg);
-    }
-    return r.json();
-  },
-  async patch(url, body) {
-    const r = await fetch(url, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
-    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
-    return r.json();
-  },
+  get(url) { return this.request("GET", url); },
+  post(url, body) { return this.request("POST", url, body || {}); },
+  del(url) { return this.request("DELETE", url); },
+  put(url, body) { return this.request("PUT", url, body || {}); },
+  patch(url, body) { return this.request("PATCH", url, body || {}); },
 };
 
 function toast(msg, isErr = false) {
   let t = document.querySelector(".toast");
   if (!t) { t = document.createElement("div"); t.className = "toast"; document.body.appendChild(t); }
   t.textContent = msg;
-  t.style.background = isErr ? "#dc2626" : "#1f2329";
+  t.style.background = isErr ? "var(--err-soft)" : "var(--toast-bg)";
+  t.style.color = isErr ? "var(--err)" : "var(--toast-text)";
+  t.setAttribute("role", isErr ? "alert" : "status");
   t.classList.add("show");
   clearTimeout(t._t);
   t._t = setTimeout(() => t.classList.remove("show"), 2600);
@@ -165,31 +151,22 @@ function openStream(url, onEvent, onEnd, opts) {
   let closed = false;
   let retries = 0;
   let timer = 0;
-  let opened = false;
 
   function connect() {
     if (closed) return;
     es = new EventSource(url);
-    es.onopen = () => { opened = true; retries = 0; options.onStatus && options.onStatus("online"); };
+    es.onopen = () => { options.onStatus && options.onStatus("online"); };
     es.onmessage = (ev) => {
-      opened = true;
       retries = 0;
       let obj;
       try { obj = JSON.parse(ev.data); } catch (e) { return; }
       options.onStatus && options.onStatus("online");
       onEvent(obj);
-      if (obj.event === "end") { closed = true; es.close(); onEnd && onEnd(obj.data); }
+      if (obj.event === "end" || obj.event === "deleted") { closed = true; es.close(); onEnd && onEnd(obj.data); }
     };
     es.onerror = () => {
       if (closed) return;
       if (es) es.close();
-      if (!opened) {
-        // 一次都没连上：多半是任务真的不存在，快速失败
-        closed = true;
-        options.onStatus && options.onStatus("offline");
-        onEnd && onEnd();
-        return;
-      }
       if (retries >= maxRetries) {
         closed = true;
         options.onStatus && options.onStatus("offline");

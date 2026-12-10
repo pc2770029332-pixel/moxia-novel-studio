@@ -9,7 +9,7 @@
 </head>
 <body>
 <nav class="nav">
-<span class="brand"><span class="logo">📚</span> NovelForge</span>
+<a class="brand" href="/" aria-label="NovelForge 首页"><span class="logo">📚</span> NovelForge</a>
   <a class="link" href="/distill.html">📖 知识蒸馏</a>
   <a class="link" href="/create.html">✍️ 小说创作</a>
   <a class="link" href="/market.html">📊 扫榜选题</a>
@@ -25,7 +25,7 @@
 <div class="container">
   <div class="page-head">
     <h1>✍️ 小说创作</h1>
-    <p>五阶段多角色流水线（背景 → 卷规划 → 细纲 → 主笔 → 润色 → 连续性 → 归档），每个角色可独立配置模型（见「模型配置」）。逐章流式生成，关键节点可人工审核。</p>
+    <p>背景 → 卷规划 → 细纲 → 主笔 → 润色 → 连续性 → 归档。逐章生成，在关键节点审核后继续。</p>
   </div>
 
   <div id="setup-summary" class="summary-bar" style="display:none"></div>
@@ -302,6 +302,8 @@ let reviewKey = "";            // 当前审核框的标识，用于避免重建�
 let pendingChapterEdits = {};  // 手工改过的章节，审核通过时一并提交
 let lastFeedback = "";         // 上一轮提的修改意见：重写后面板会重建，留在框里方便连着微调
 let currentChapter = null;
+let chapterRequest = 0;
+let chapterDirty = false;
 let readerTab = "preview";
 let runStart = 0, baseChapters = 0;
 // 卡住检测：模型挂起 / 网络断了但状态还是 running 时，靠最后一条事件的时间判定。
@@ -331,11 +333,11 @@ function renderStage() {
   }).join("");
   if (state.status === "done") $("stage").innerHTML += '<span class="step done">✅ 全书完成</span>';
   $("meta").innerHTML = `
-    <span class="pill">状态：${esc(state.status)}</span>
+    ${statusBadge(state.status)}
     <span class="pill">已写 ${state.chapters_count || 0} 章</span>
     <span class="pill">第 ${state.current_chapter || 0}/${state.input ? state.input.chapters : "?"} 章</span>
     ${state.reference_name ? '<span class="pill">参考：' + esc(state.reference_name) + "</span>" : ""}
-    ${state.error_message ? '<span class="pill" style="color:#dc2626">' + esc(state.error_message) + "</span>" : ""}`;
+    ${state.error_message ? '<span class="pill pill--error">' + esc(state.error_message) + "</span>" : ""}`;
   renderSummary();
 }
 
@@ -469,6 +471,11 @@ function setView(mode) {
   viewMode = mode;
   const grid = $("main-grid"), card = $("setup-card"), bar = $("setup-summary");
   const running = mode === "running";
+  const started = state && (state.current_step || state.status === "done" || state.status === "running");
+  $("source-card").style.display = running || started ? "none" : "";
+  $("adapt-card").style.display = running || started ? "none" : "";
+  document.querySelectorAll("#setup-card input, #setup-card select, #setup-card textarea").forEach((el) => { el.disabled = !!started; });
+  $("start").disabled = !!started;
   card.style.display = running ? "none" : "";
   bar.style.display = running ? "" : "none";
   grid.classList.toggle("single", running);
@@ -492,14 +499,23 @@ function renderSummary() {
     <span class="meta">${esc(bits)}</span>
     ${chapters ? `<span class="pill ok">已完成 ${chapters} 章</span>` : ""}
     <span class="grow"></span>
-    <button class="btn small" id="setup-expand">✏️ 修改设定</button>
+    <button class="btn small" id="setup-expand">查看创作参数</button>
     <button class="btn small ghost" id="new-book">➕ 新建一部</button>`;
   if (bar._html === html) return;
   bar._html = html;
   bar.innerHTML = html;
   $("setup-expand").onclick = () => setView("setup");
   $("new-book").onclick = () => {
+    if (chapterDirty && !confirm("正文修改尚未保存，确定新建作品？")) return;
     if (es) es.close();
+    curWfId = ""; currentChapter = null; chapterDirty = false; chapterRequest++;
+    pendingChapterEdits = {}; lastFeedback = "";
+    resetSourceUI();
+    try { localStorage.removeItem(PREPARED_KEY); localStorage.removeItem(SETUP_DRAFT_KEY); } catch (e) {}
+    fillForm({ title: "", genre: "玄幻", premise: "", theme: "", audience: "", style: "", pov: "", taboo: "", extra: "", reference: "", total_words: 100000, words_per_chapter: 2000, volume_words: 100000, batch_size: 3, platform: "fanqie", outline_mode: "ai", skip_volume_review: false, skip_outline_review: false, skip_body_review: false });
+    pendingCards = []; renderCards();
+    $("reader-edit").value = ""; $("reader-preview").textContent = "选择左侧章节查看正文";
+    $("reader-history").innerHTML = ""; $("doc-text").value = "";
     state = null; runStart = 0; reviewKey = ""; issues = [];
     buf = buf || createTextBuffer($("stream"));
     buf.clear();
@@ -591,26 +607,37 @@ function renderChapterList(chapters) {
 async function loadChapters(id) {
   try {
     const r = await API.get(`/api/workflows/${id}/chapters?light=1`);
+    if (id !== curWfId) return;
     renderChapterList(r.chapters);
   } catch (e) { /* 章节还没有生成，忽略 */ }
 }
 
 async function openChapter(no) {
   if (!state) return;
+  if (chapterDirty && !confirm("这一章的修改尚未保存，确定切换章节？")) return;
+  const id = state.id;
+  const request = ++chapterRequest;
   currentChapter = no;
+  chapterDirty = false;
+  $("save-chapter").disabled = true;
+  try {
   const r = await API.get(`/api/workflows/${state.id}/chapters/${no}`);
+  if (request !== chapterRequest || !state || state.id !== id) return;
   $("reader-title").textContent = `第 ${no} 章 · ${r.title || "（无标题）"} · ${r.body.length} 字`;
   $("reader-edit").value = r.body;
   $("reader-preview").innerHTML = mdRender(r.body);
-  renderHistory(r.history || []);
+  renderChapterHistory(r.history || []);
   $("save-chapter").disabled = true;
   document.querySelectorAll(".chapter-item").forEach((it) => {
     it.classList.toggle("active", Number(it.dataset.no) === no);
   });
   switchTab(readerTab);
+  } catch (e) {
+    if (request === chapterRequest) toast("读取章节失败：" + e.message, true);
+  }
 }
 
-function renderHistory(items) {
+function renderChapterHistory(items) {
   const el = $("reader-history");
   if (!items.length) { el.innerHTML = '<div class="empty">还没有历史版本（重新生成同一章时会自动留存上一版）</div>'; return; }
   el.innerHTML = items.map((h) => `
@@ -637,21 +664,26 @@ function switchTab(tab) {
 
 document.querySelectorAll(".tab").forEach((t) => t.onclick = () => switchTab(t.dataset.tab));
 
-$("reader-edit").oninput = () => { $("save-chapter").disabled = false; };
+$("reader-edit").oninput = () => { chapterDirty = true; $("save-chapter").disabled = false; };
 $("save-chapter").onclick = async () => {
   if (!state || !currentChapter) return;
   const body = $("reader-edit").value;
+  const id = state.id, no = currentChapter;
+  $("save-chapter").disabled = true;
   try {
-    await fetch(`/api/workflows/${state.id}/chapters/${currentChapter}`, {
-      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body }),
-    });
-    pendingChapterEdits[String(currentChapter)] = body;
+    await API.put(`/api/workflows/${id}/chapters/${no}`, { body });
+    if (!state || state.id !== id || currentChapter !== no) return;
     $("reader-preview").innerHTML = mdRender(body);
-    $("save-chapter").disabled = true;
-    toast("已保存第 " + currentChapter + " 章修改");
-    loadChapters(state.id);
-  } catch (e) { toast("保存失败：" + e.message, true); }
+    chapterDirty = $("reader-edit").value !== body;
+    $("save-chapter").disabled = !chapterDirty;
+    toast("已保存第 " + no + " 章修改");
+    loadChapters(id);
+  } catch (e) {
+    if (state && state.id === id && currentChapter === no) $("save-chapter").disabled = false;
+    toast("保存失败：" + e.message, true);
+  }
 };
+window.addEventListener("beforeunload", (e) => { if (chapterDirty) { e.preventDefault(); e.returnValue = ""; } });
 
 // ---------- 设定 / 卷纲 / 细纲 的随时编辑 ----------
 async function loadDoc() {
@@ -780,19 +812,20 @@ async function applyPlatform() {
     try {
       const total = Number($("total_words").value) || 100000;
       const r = await API.get(`/api/platforms/recommend?platform=${pf}&total_words=${total}`);
+      if (sel.value !== pf || platformTouched) return;
       $("words_per_chapter").value = r.words_per_chapter;
       updatePlanHint();
       hint.style.display = "";
       hint.innerHTML = `<b>${r.label}</b>·每章默认 ${r.words_per_chapter} 字（区间 ${r.words_range[0]}–${r.words_range[1]}）·约 ${r.chapters} 章 — ${r.note}<div>黄金三章口径：${r.golden3}</div>`;
     } catch (e) { hint.style.display = "none"; }
   }
-  platformTouched = false;
 }
 const platformSel = $("platform");
 if (platformSel) {
   platformSel.addEventListener("change", () => { platformTouched = false; applyPlatform(); });
   applyPlatform();
 }
+$("words_per_chapter").addEventListener("input", () => { platformTouched = true; });
 
 // ---------- 设定卡片 ----------
 // 开跑前还没有作品目录可写，卡片先存在页面里（pendingCards），
@@ -890,6 +923,7 @@ $("card-clear").addEventListener("click", () => {
 });
 
 async function startCreate() {
+  if (state && state.current_step) { toast("请点「新建一部」开始新作品，当前作品可用恢复操作继续", true); return; }
   if (es) es.close();
   const input = currentInput();
   $("start").disabled = true; $("cancel").disabled = false;
@@ -908,7 +942,7 @@ async function startCreate() {
           input, reference_path: $("reference").value || "", cards,
         });
     preparedId = "";
-    localStorage.removeItem(PREPARED_KEY);   // 壳子已经开跑，不再是「停着的项目」
+    try { localStorage.removeItem(PREPARED_KEY); localStorage.removeItem(SETUP_DRAFT_KEY); } catch (e) {}
     pendingCards = []; editingCardId = null; renderCards();
     setView("running");   // 开跑了就把表单收起来，版面让给进度
     openWF(r.workflow_id);
@@ -917,13 +951,23 @@ async function startCreate() {
 }
 
 function openWF(id) {
+  if (chapterDirty && !confirm("正文修改尚未保存，确定切换作品？")) return;
   if (es) es.close();
   curWfId = id;
+  state = null; currentChapter = null; chapterDirty = false; chapterRequest++;
+  runStart = 0; baseChapters = 0;
+  pendingChapterEdits = {}; lastFeedback = ""; issues = []; renderIssues();
+  $("reader-title").textContent = ""; $("reader-edit").value = "";
+  $("reader-preview").textContent = "选择左侧章节查看正文";
+  $("reader-history").innerHTML = ""; $("doc-text").value = "";
+  renderChapterList([]);
   buf = buf || createTextBuffer($("stream"));
+  buf.clear();
   reviewKey = "";
   setView("running");   // 选中/进入某个项目后，同样收起表单
   lastEventAt = Date.now();   // 刚连上，先记一次，避免误判成卡住
   es = openStream(`/api/workflows/${id}/stream`, (obj) => {
+    if (curWfId !== id) return;
     const d = obj.data;
     lastEventAt = Date.now();
     // 事件分两类，绝不能混为一谈：
@@ -960,20 +1004,34 @@ function openWF(id) {
     if (obj.event === "warn") { toast(d.message || "提示", false); addIssue(d.message || "提示", d.chapter || (state && state.current_chapter) || null); return; }
     if (obj.event === "chapter_done") { loadChapters(id); return; }
   }, () => {
-    $("start").disabled = false; $("cancel").disabled = true;
+    if (curWfId !== id) return;
+    $("start").disabled = !!(state && state.current_step); $("cancel").disabled = true;
   }, { onStatus: setConn });
   loadChapters(id);
-  loadCards();   // 作品换了，卡片也跟着换（卡片属于作品，不是全局）
 }
 
 // 完整状态：直接替换，并据此重画所有面板
 function applyFullState(d) {
   if (!d) return;
+  if (curWfId && d.id !== curWfId) return;
+  const initial = !state || state.id !== d.id;
   state = d;
+  if (initial) {
+    fillForm(d.input || {});
+    setView(viewMode);
+    loadCards();
+    if (d.status === "pending" && !d.current_step) {
+      preparedId = d.id;
+      try { localStorage.setItem(PREPARED_KEY, preparedId); } catch (e) {}
+      setView("setup"); refreshMounted(); loadSavedPlan();
+    }
+  }
+  $("cancel").disabled = d.status !== "running" && !d.status.startsWith("awaiting_");
+  $("start").disabled = !!d.current_step || d.status === "running" || d.status === "done";
   if (!runStart) { runStart = Date.now(); baseChapters = d.chapters_count || 0; }
   renderStage(); renderReview(); renderDownload(); renderTiming(); renderRecovery();
-  if (state.status === "done") { buf.flushNow(); $("start").disabled = false; $("cancel").disabled = true; loadHistory(); }
-  if (state.status === "error") { buf.flushNow(); $("start").disabled = false; $("cancel").disabled = true; toast("创作出错：" + (state.error_message || ""), true); }
+  if (state.status === "done") { buf.flushNow(); $("cancel").disabled = true; loadHistory(); }
+  if (state.status === "error") { buf.flushNow(); $("cancel").disabled = true; toast("创作出错：" + (state.error_message || ""), true); }
 }
 
 // 单步更新：只把这一条并进 state.steps，绝不动 status / id / current_chapter
@@ -998,8 +1056,9 @@ async function pullWorkflow() {
   if (pulling || !curWfId) return;
   pulling = true;
   try {
-    const d = await API.get(`/api/workflows/${curWfId}`);
-    if (d) applyFullState(d);
+    const id = curWfId;
+    const d = await API.get(`/api/workflows/${id}`);
+    if (d && curWfId === id) applyFullState(d);
   } catch (e) { /* 忽略：SSE 会自动重连并带快照 */ }
   finally { pulling = false; }
 }
@@ -1052,8 +1111,6 @@ function renderHistory(q, status) {
     b.onclick = (ev) => { ev.stopPropagation(); wfAction(b.dataset.act, b.dataset.id, b.dataset.title); };
   });
   el.querySelectorAll(".item").forEach((it) => it.onclick = () => {
-    state = null; runStart = 0; reviewKey = "";
-    if (buf) buf.clear();
     openWF(it.dataset.wf);
   });
 }
@@ -1140,7 +1197,9 @@ async function loadRefs() {
 //   走 /api/run 新建一个空项目 —— 之前挂的素材、写的改编意见全留在孤儿目录里，
 //   界面上看起来就是「白干一场」。存下来之后刷新能接上。
 const PREPARED_KEY = "nf_prepared_id";
-let preparedId = localStorage.getItem(PREPARED_KEY) || "";
+const SETUP_DRAFT_KEY = "nf_setup_draft";
+let preparedId = "";
+try { preparedId = localStorage.getItem(PREPARED_KEY) || ""; } catch (e) {}
 let sourceParts = [];      // 当前这份蒸馏能拆出的块
 let sourceMounted = {};    // key -> 是否已挂
 let adaptPlan = null;
@@ -1158,6 +1217,7 @@ function currentInput() {
     taboo: $("taboo").value.trim(),
     reference: $("reference-text").value.trim(),
     platform: $("platform") ? $("platform").value : "",
+    machine_review: state && state.input ? state.input.machine_review : true,
     outline_mode: $("outline_mode") ? $("outline_mode").value : "ai",
     total_words: Number($("total_words").value) || 100000,
     words_per_chapter: Number($("words_per_chapter").value) || 2000,
@@ -1175,7 +1235,7 @@ async function ensureProject() {
     // 用之前先确认它还能开跑；不能就丢掉重建，别拿着一个死 id 一直 404。
     try {
       const w = await API.get(`/api/workflows/${preparedId}`);
-      if (w.status === "pending" || w.status === "error") return preparedId;
+      if ((w.status === "pending" || w.status === "error") && !w.current_step) return preparedId;
     } catch (e) { /* 项目不存在，往下重建 */ }
     preparedId = "";
     localStorage.removeItem(PREPARED_KEY);
@@ -1185,7 +1245,8 @@ async function ensureProject() {
     reference_path: $("reference").value || "",
   });
   preparedId = r.workflow_id;
-  localStorage.setItem(PREPARED_KEY, preparedId);
+  try { localStorage.setItem(PREPARED_KEY, preparedId); } catch (e) {}
+  saveSetupDraft();
   return preparedId;
 }
 
@@ -1382,11 +1443,15 @@ async function doAdapt() {
   const btn = $("adapt-run");
   btn.disabled = true; btn.textContent = "正在改编…（要调三次模型，慢一点）";
   $("adapt-msg").textContent = "第 1/3 步：出方案…";
-  const tick = setInterval(() => {
-    const t = $("adapt-msg").textContent;
-    if (t.includes("1/3")) $("adapt-msg").textContent = "第 2/3 步：写新书的设定与人物…";
-    else if (t.includes("2/3")) $("adapt-msg").textContent = "第 3/3 步：重排主线结构…";
-  }, 20000);
+  saveSetupDraft();
+  const started = Date.now();
+  const tick = setInterval(async () => {
+    if (!preparedId) return;
+    try {
+      const r = await API.get(`/api/workflows/${preparedId}/adapt`);
+      if (r.running) $("adapt-msg").textContent = `${r.phase || "正在改编…"} · 已等待 ${fmtDur(Date.now() - started)}`;
+    } catch (e) {}
+  }, 2000);
   try {
     const id = await ensureProject();
     const r = await API.post(`/api/workflows/${id}/adapt`, {
@@ -1411,6 +1476,13 @@ function fillForm(inp) {
   set("title", inp.title); set("genre", inp.genre); set("audience", inp.audience);
   set("theme", inp.theme); set("premise", inp.premise); set("style", inp.style);
   set("taboo", inp.taboo); set("extra", inp.extra);
+  set("reference-text", inp.reference); set("platform", inp.platform);
+  set("volume_words", inp.volume_words); set("batch_size", inp.batch_size); set("outline_mode", inp.outline_mode);
+  ["skip_volume_review", "skip_outline_review", "skip_body_review"].forEach((key) => {
+    if (inp[key] !== undefined) $(key).checked = !!inp[key];
+  });
+  platformTouched = true;
+  if (!inp.pov) set("pov", "");
   if (inp.pov) {
     const sel = $("pov");
     const hit = Array.from(sel.options).some((o) => o.value === inp.pov);
@@ -1435,6 +1507,7 @@ async function doApplyPlan() {
   try {
     const r = await API.post(`/api/workflows/${preparedId}/adapt/apply`, {});
     fillForm(r.input || {});
+    saveSetupDraft();
     await refreshMounted();
     const n = (r.replaced || []).length;
     $("adapt-msg").textContent = `已落地 ${n} 块素材，表也填好了。往下核对一遍，点「开始全流程创作」。`;
@@ -1457,16 +1530,70 @@ function resetSourceUI() {
 }
 
 $("source-load").onclick = loadSourceParts;
-$("source-job").onchange = () => { sourceParts = []; sourceMounted = {}; renderSourceBlocks(); $("source-msg").textContent = ""; };
+$("source-job").onchange = () => { sourceParts = []; renderSourceBlocks(); $("source-msg").textContent = ""; };
 $("source-mount").onclick = doMount;
 $("source-clear").onclick = doClearMaterial;
+// 上次生成过方案、还没开跑就刷新了页面：把方案接回来。
+// 后端一直有 GET /adapt（读上一次的方案），但前端从来没调过 —— 结果是
+// 方案明明躺在 <项目>/改编/ 里，界面上却只剩一张空表，「用这套方案开写」
+// 那个按钮跟着面板一起消失，用户只能再花三次模型调用重跑一遍。
+async function loadSavedPlan() {
+  if (!preparedId) return;
+  try {
+    const r = await API.get(`/api/workflows/${preparedId}/adapt`);
+    if (!r || !r.plan) return;
+    renderAdaptPlan(r.plan);
+    if (r.plan.opinions && !$("adapt-opinions").value.trim()) {
+      $("adapt-opinions").value = r.plan.opinions;   // 方便在原话上继续微调
+    }
+    if (!r.plan.missing_sections || !r.plan.missing_sections.length) {
+      $("adapt-msg").textContent = r.plan.applied
+        ? "这是上次已落地的方案（素材已经换成新书的了）。想再改一次就重新生成。"
+        : "这是上次生成的方案，核对无误就点「用这套方案开写」。";
+    }
+  } catch (e) { /* 没方案 / 项目已被删：安静跳过，不打扰 */ }
+}
+
+function saveSetupDraft() {
+  if (state && state.current_step) return;
+  try {
+    localStorage.setItem(SETUP_DRAFT_KEY, JSON.stringify({
+      project: preparedId, input: currentInput(), opinions: $("adapt-opinions").value,
+      chapters: $("adapt-chapters").value, words: $("adapt-wpc").value,
+    }));
+  } catch (e) {}
+}
+
+async function restoreSetupDraft() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETUP_DRAFT_KEY) || "null");
+    if (saved && saved.project === preparedId) {
+      fillForm(saved.input || {});
+      $("adapt-opinions").value = saved.opinions || "";
+      $("adapt-chapters").value = saved.chapters || 24;
+      $("adapt-wpc").value = saved.words || 2500;
+    } else if (preparedId) {
+      const wf = await API.get(`/api/workflows/${preparedId}`);
+      if (!wf.current_step) fillForm(wf.input || {});
+    }
+  } catch (e) {}
+}
+document.addEventListener("input", (e) => {
+  if (e.target.closest && e.target.closest("#setup-card, #adapt-card")) saveSetupDraft();
+});
+document.addEventListener("change", (e) => {
+  if (e.target.closest && e.target.closest("#setup-card, #adapt-card")) saveSetupDraft();
+});
+
 $("adapt-run").onclick = doAdapt;
 $("adapt-apply").onclick = doApplyPlan;
 initAdaptExamples();
+restoreSetupDraft();
 loadSourceJobs();
 // 上次挂着素材没开跑就刷新了页面：把「已挂 N 块」的状态接回来，
 // 否则界面显示「还没挂素材」，用户会以为白挂了、再挂一遍（还会覆盖手改）
 if (preparedId) refreshMounted();
+if (preparedId) loadSavedPlan();
 
 $("start").onclick = startCreate;
 $("cancel").onclick = async () => {

@@ -524,13 +524,16 @@ class LLMClient:
                 choice = obj["choices"][0]
             except (KeyError, IndexError, TypeError):
                 continue
+            if choice.get("finish_reason") in ("length", "content_filter"):
+                reason = "输出达到 Token 上限，请调高最大 Token 后重试" if choice["finish_reason"] == "length" else "模型过滤了输出内容"
+                results.append(("error", reason))
+                continue
             delta = choice.get("delta") or choice.get("message") or {}
             if not isinstance(delta, dict):
                 continue
             reasoning = delta.get("reasoning_content") or delta.get("reasoning")
             if reasoning:
                 results.append(("reasoning", str(reasoning)))
-                continue
             content = delta.get("content")
             if content is None:
                 content = delta.get("text")  # 部分 Anthropic 代理用 text
@@ -576,6 +579,8 @@ class LLMClient:
                 async for line in self._lines(resp.aiter_content()):
                     for kind, text in self._parse_sse_line(line):
                         if kind == "done":
+                            if not saw_content:
+                                raise RetryableError("流式响应没有返回正文，请检查模型与最大 Token 设置")
                             return
                         if kind == "reasoning":
                             continue
@@ -602,6 +607,8 @@ class LLMClient:
                 async for line in resp.aiter_lines():
                     for kind, text in self._parse_sse_line(line):
                         if kind == "done":
+                            if not saw_content:
+                                raise RetryableError("流式响应没有返回正文，请检查模型与最大 Token 设置")
                             return
                         if kind == "reasoning":
                             continue
@@ -661,7 +668,12 @@ class LLMClient:
 
         try:
             message = data["choices"][0]["message"]
-            return message.get("content") or message.get("reasoning_content") or ""
+            if data["choices"][0].get("finish_reason") == "length":
+                raise RetryableError("输出达到 Token 上限，请调高最大 Token 后重试")
+            content = message.get("content") or ""
+            if not isinstance(content, str) or not content.strip():
+                raise RetryableError("模型没有返回正文，请检查模型与最大 Token 设置")
+            return content
         except (KeyError, IndexError, TypeError) as exc:
             raise LLMError(f"LLM 响应格式异常: {json.dumps(data, ensure_ascii=False)[:500]}") from exc
 

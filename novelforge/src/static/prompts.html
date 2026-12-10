@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>提示词 · NovelForge</title>
 <link rel="stylesheet" href="/style.css">
+<script>(function(){try{var m=localStorage.getItem("novelforge-theme")||"auto";if(m==="dark"||m==="light")document.documentElement.setAttribute("data-theme",m);}catch(e){}})();</script>
 <style>
   .group-title { margin: 26px 0 4px; font-size: 15px; letter-spacing: .5px; color: var(--muted);
                  border-bottom: 1px solid var(--border); padding-bottom: 6px; }
@@ -13,17 +14,17 @@
   .prompt-card.overridden { border-color: var(--warn); }
   .prompt-card h2 { display: flex; align-items: center; gap: 8px; font-size: 15px; margin: 0 0 2px; }
   .badge-ov { font-size: 12px; background: var(--warn-soft); color: var(--warn-d); padding: 2px 8px; border-radius: 999px; }
-  textarea.prompt { width: 100%; min-height: 200px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.6; box-sizing: border-box; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-soft); color: var(--fg); }
+  textarea.prompt { width: 100%; min-height: 200px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.6; box-sizing: border-box; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--input-bg); color: var(--text); }
   textarea.prompt.sys { min-height: 150px; }
   .field-label { font-weight: 600; margin: 12px 0 4px; display: flex; justify-content: space-between; align-items: baseline; }
   .field-label small { font-weight: 400; color: var(--muted); }
   .vars { color: var(--muted); font-size: 12px; }
-  .vars code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; margin: 0 2px; }
+  .vars code { background: var(--fill); color: var(--text); padding: 1px 5px; border-radius: 4px; margin: 0 2px; }
 </style>
 </head>
 <body>
 <nav class="nav">
-<span class="brand"><span class="logo">📚</span> NovelForge</span>
+<a class="brand" href="/" aria-label="NovelForge 首页"><span class="logo">📚</span> NovelForge</a>
   <a class="link" href="/distill.html">📖 知识蒸馏</a>
   <a class="link" href="/create.html">✍️ 小说创作</a>
   <a class="link" href="/market.html">📊 扫榜选题</a>
@@ -105,7 +106,7 @@ function labelOf(group, step) {
 async function saveOne(group, step) {
   try {
     const r = await API.put("/api/prompts", readStep(group, step));
-    await reload();
+    await reload(keyOf(group, step));
     showWarnings(r && r.warnings);
     toast(`${GROUP_LABELS[group] || group} · ${labelOf(group, step)} 已保存`);
   } catch (e) { toast("保存失败：" + e.message, true); }
@@ -125,17 +126,27 @@ function showWarnings(list) {
 async function resetOne(group, step) {
   try {
     await API.post("/api/prompts/reset", { group, step });
-    await reload();
+    await reload(keyOf(group, step));
     toast(`${GROUP_LABELS[group] || group} · ${labelOf(group, step)} 已恢复默认`);
   } catch (e) { toast("恢复失败：" + e.message, true); }
 }
 
-async function reload() {
+async function reload(savedKey) {
+  const drafts = [];
+  document.querySelectorAll("textarea[data-group]").forEach((el) => {
+    if (!savedKey || keyOf(el.dataset.group, el.dataset.step) !== savedKey) {
+      drafts.push({ group: el.dataset.group, step: el.dataset.step, kind: el.dataset.kind, value: el.value });
+    }
+  });
   const r = await API.get("/api/prompts");
   GROUPS = r.groups || Object.keys(r.prompts || {});
   GROUP_LABELS = r.group_labels || {};
   PROMPTS = r.prompts || {};
   render();
+  drafts.forEach((d) => {
+    const el = document.querySelector(`textarea[data-group="${d.group}"][data-step="${d.step}"][data-kind="${d.kind}"]`);
+    if (el) el.value = d.value;
+  });
 }
 
 function allSteps() {
@@ -146,14 +157,24 @@ function allSteps() {
 
 $("save-all").onclick = async () => {
   let ok = 0;
-  for (const [g, s] of allSteps()) {
-    try { const r = await API.put("/api/prompts", readStep(g, s)); ok++; if (r && r.warnings) lastWarn = lastWarn.concat(r.warnings); }
-    catch (e) { toast("保存失败：" + e.message, true); return; }
-  }
-  await reload();
+  let lastWarn = [];
+  const payloads = allSteps().map(([g, s]) => readStep(g, s));
+  const button = $("save-all");
+  button.disabled = true;
+  try {
+    for (const payload of payloads) {
+      const r = await API.put("/api/prompts", payload);
+      ok++;
+      if (r && r.warnings) lastWarn = lastWarn.concat(r.warnings);
+    }
+    await reload();
   $("msg").textContent = `已保存 ${ok} 个环节 · ${new Date().toLocaleTimeString()}`;
   showWarnings(lastWarn);
   toast(lastWarn.length ? `已保存 ${ok} 个环节，但有占位符提醒` : "全部已保存", lastWarn.length > 0);
+  } catch (e) {
+    $("msg").textContent = `已保存 ${ok}/${payloads.length} 个环节，其余修改仍在输入框中`;
+    toast("保存失败：" + e.message, true);
+  } finally { button.disabled = false; }
 };
 
 $("reset-all").onclick = async () => {
@@ -163,7 +184,7 @@ $("reset-all").onclick = async () => {
 };
 
 setActiveNav();
-reload();
+reload().catch((e) => { $("list").textContent = "加载失败：" + e.message; });
 </script>
 </body>
 </html>

@@ -9,7 +9,7 @@
 </head>
 <body>
 <nav class="nav">
-<span class="brand"><span class="logo">📚</span> NovelForge</span>
+<a class="brand" href="/" aria-label="NovelForge 首页"><span class="logo">📚</span> NovelForge</a>
   <a class="link" href="/distill.html">📖 知识蒸馏</a>
   <a class="link" href="/create.html">✍️ 小说创作</a>
   <a class="link" href="/market.html">📊 扫榜选题</a>
@@ -140,7 +140,7 @@ function renderProgress(d) {
       ${stats.chapter_outlines ? `<span class="pill">细纲 ${stats.chapter_outlines}</span>` : ""}
       ${stats.style ? `<span class="pill">文风 ✅</span>` : ""}
     </div>
-    ${d.error_message ? `<div class="kv"><span class="pill" style="color:#dc2626">${esc(d.error_message)}</span></div>` : ""}`;
+      ${d.error_message ? `<div class="kv"><span class="pill pill--error">${esc(d.error_message)}</span></div>` : ""}`;
 }
 
 // 预览改为渲染后的 Markdown + 「查看全文」，不再是截断在 2000 字的原始 <pre>
@@ -185,7 +185,7 @@ function openStreamJob(jobId) {
   $("start").disabled = true; $("cancel").disabled = false;
   es = openStream(`/api/distill/${jobId}/stream`, (obj) => {
     const d = obj.data;
-    if (obj.event === "progress") log(`▪ ${d.message || d.phase}`);
+    if (obj.event === "progress") { log(`▪ ${d.message || d.phase}`); renderProgress(d); }
     else if (obj.event === "warn") log("⚠ " + d.message);
     // 每产出一份文档就刷新一次产物区：一本书跑十几分钟，不能让人盯着空列表干等
     else if (obj.event === "file") { log("📄 " + (d.message || d.name)); renderFiles(jobId); }
@@ -204,7 +204,6 @@ function openStreamJob(jobId) {
 }
 
 async function startDistill() {
-  if (es) es.close();
   const title = $("title").value.trim();
   let text = $("text").value.trim();
   const file = $("file").files[0];
@@ -214,6 +213,7 @@ async function startDistill() {
     $("text").value = text;
   }
   if (!text) { toast("请上传文件或粘贴正文", true); return; }
+  if (es) es.close();
   const depth = $("depth").value;
   const outline_grain = parseInt($("grain").value, 10) || 0;
   $("start").disabled = true; $("cancel").disabled = false;
@@ -288,9 +288,9 @@ async function historyAction(act, id, title) {
     try {
       const r = await API.post(`/api/distill/${id}/rerun`);
       toast("已重新开始蒸馏（" + r.chars + " 字）");
-      currentJob = id;
+      currentJob = r.job_id;
       $("start").disabled = true; $("cancel").disabled = false;
-      openStreamJob(id);
+      openStreamJob(r.job_id);
       loadHistory();
     } catch (e) { toast("重跑失败：" + e.message, true); }
     return;

@@ -30,6 +30,7 @@ from ..llm_client import LLMClient, LLMConfig
 # （用户在提示词页改过的内容在那儿，改完即时生效）。
 from .. import prompt_store as prompts
 from . import dedupe, style_stats
+from ..storage import write_text
 
 _CHAPTER_RE = re.compile(
     r"(?m)^[ \t]*(?:#{1,3}[ \t]*)?(?:第\s*[一二三四五六七八九十百千0-9]+\s*[章卷部篇集回]|"
@@ -267,7 +268,7 @@ class DistillJob:
 
     def _write(self, name: str, content: str) -> dict[str, Any]:
         path = self.output_dir / name
-        path.write_text(content, encoding="utf-8")
+        write_text(path, content)
         info = {"name": name, "rel": name, "size": path.stat().st_size}
         # 同名文件重写（章节细纲分批落盘会重复写）时更新而不是重复追加
         for i, f in enumerate(self.files):
@@ -286,6 +287,7 @@ class DistillJob:
         他能边跑边看，发现不对可以立刻取消，省掉后面十几分钟的钱。
         """
         info = self._write(name, content)
+        self._save_meta()
         await self._emit("file", {**info, "message": f"已产出 {name}"})
         return info
 
@@ -300,9 +302,13 @@ class DistillJob:
             "total_chunks": self.total_chunks, "processed_chunks": self.processed_chunks,
             "current_phase": self.current_phase, "files": self.files,
         }
-        (self.output_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_text(self.output_dir / "meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
 
     async def _emit(self, event: str, data: dict[str, Any]) -> None:
+        if event == "progress":
+            self.current_phase = data.get("phase") or self.current_phase
+            self._save_meta()
+            data = {**self.to_dict(), **data}
         payload = {"event": event, "data": data, "job_id": self.id, "ts": _now()}
         if self.event_queue is not None:
             try:
@@ -1111,6 +1117,8 @@ class DistillJob:
 
             if batch and merge_interval:
                 await self._llm_merge(batch)
+            if not (self.state.characters or self.state.events or self.state.world or self.state.themes):
+                raise RuntimeError("所有正文块均未抽取到有效内容，请检查模型配置后重跑")
 
             # 第四步：卡片（全量清单，给人和后续阶段当素材）
             self.current_phase = "生成卡片"
@@ -1179,6 +1187,13 @@ class DistillJob:
             self.current_phase = "完成"
             self._save_meta()
             await self._emit("done", self.to_dict())
+        except asyncio.CancelledError:
+            self.status = "interrupted"
+            self.error_message = "蒸馏已中断，可从历史记录重跑"
+            self.finished_at = _now()
+            self._save_meta()
+            await self._emit("error", self.to_dict())
+            raise
         except Exception as exc:
             self.status = "error"
             self.error_message = str(exc)

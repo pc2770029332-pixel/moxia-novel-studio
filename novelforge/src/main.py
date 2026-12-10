@@ -42,6 +42,7 @@ from .distill.engine import DistillJob
 from .creation.engine import CARD_KIND_LABEL, CARD_KINDS, NovelInput, NovelWorkflow
 from .creation import adapt, material
 from .distill import parts as parts_mod
+from .storage import write_text
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -141,6 +142,25 @@ _tasks: dict[str, asyncio.Task] = {}
 _workflows: dict[str, NovelWorkflow] = {}
 _workflow_buses: dict[str, EventBus] = {}
 _workflow_tasks: dict[str, asyncio.Task] = {}
+_workflow_operations: dict[str, asyncio.Task] = {}
+
+
+def _check_workflow_operation(workflow_id: str) -> None:
+    task = _workflow_operations.get(workflow_id)
+    if task is not None and not task.done():
+        raise HTTPException(status_code=409, detail="正在改编或修订，请等当前操作完成")
+
+
+@asynccontextmanager
+async def _workflow_operation(workflow_id: str):
+    _check_workflow_operation(workflow_id)
+    task = asyncio.current_task()
+    _workflow_operations[workflow_id] = task
+    try:
+        yield
+    finally:
+        if _workflow_operations.get(workflow_id) is task:
+            _workflow_operations.pop(workflow_id, None)
 
 # SSE delta 聚合参数：服务端不再一个 token 一个事件
 SSE_FLUSH_SEC = 0.08      # 距上次发送超过 80ms 就发
@@ -302,7 +322,7 @@ def _save_settings(settings: dict[str, dict[str, Any]]) -> None:
                 p.unlink(missing_ok=True)
         except Exception:
             pass
-    config.SETTINGS_FILE.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_text(config.SETTINGS_FILE, json.dumps(settings, ensure_ascii=False, indent=2), mode=0o600)
     # API Key 是明文存的，收紧权限，别让同机其他用户/进程顺手读走
     try:
         os.chmod(config.SETTINGS_FILE, 0o600)
@@ -381,7 +401,8 @@ def _rebuild_distill_job(folder: Path) -> dict[str, Any] | None:
         "outline_grain": meta.get("outline_grain", 1),
         "error_message": meta.get("error_message", ""), "created_at": meta.get("created_at", ""),
         "finished_at": meta.get("finished_at", ""), "total_chunks": meta.get("total_chunks", 0),
-        "processed_chunks": meta.get("total_chunks", 0), "current_phase": "完成" if status == "done" else "中断",
+        "processed_chunks": meta.get("processed_chunks", meta.get("total_chunks", 0) if status == "done" else 0),
+        "current_phase": "完成" if status == "done" else (meta.get("current_phase") or "中断"),
         "files": files, "output_dir": str(folder),
         "stats": {},
     }
@@ -526,6 +547,8 @@ def _trash_entry(folder: Path) -> dict[str, Any]:
 
 
 def _list_trash(kind: str = "") -> list[dict[str, Any]]:
+    if kind and kind not in ("creation", "distill"):
+        raise HTTPException(status_code=400, detail="回收站类型只能是 creation 或 distill")
     if not config.TRASH_DIR.exists():
         return []
     items: list[dict[str, Any]] = []
@@ -582,13 +605,18 @@ async def lifespan(_app: FastAPI):
 
 async def _shutdown() -> None:
     """退出时收尾：取消在跑的任务、释放 LLM 连接。"""
+    auxiliary = list(_workflow_operations.values())
+    auxiliary += [job["task"] for job in _market_jobs.values() if job.get("task")]
+    for task in auxiliary:
+        if not task.done():
+            task.cancel()
     for wf_id, task in list(_workflow_tasks.items()):
         if task is not None and not task.done():
             task.cancel()
     for job_id, task in list(_tasks.items()):
         if task is not None and not task.done():
             task.cancel()
-    for task in list(_workflow_tasks.values()) + list(_tasks.values()):
+    for task in list(_workflow_tasks.values()) + list(_tasks.values()) + auxiliary:
         if task is None:
             continue
         try:
@@ -1136,7 +1164,7 @@ async def stream_distill(job_id: str) -> StreamingResponse:
 
     def ended():
         job = _distill_jobs.get(job_id)
-        return bool(job and job.status in ("done", "error", "interrupted"))
+        return job is None or job.status in ("done", "error", "interrupted")
 
     return StreamingResponse(_sse_stream(bus, snapshot, ended),
                             media_type="text/event-stream", headers=SSE_HEADERS)
@@ -1153,6 +1181,16 @@ async def rerun_distill(job_id: str) -> JSONResponse:
     folder = _resolve_distill_folder(job_id)
     if folder is None:
         raise HTTPException(status_code=404, detail="蒸馏任务不存在")
+    if old is None:
+        old = next((j for j in _distill_jobs.values() if Path(j.output_dir) == folder), None)
+    try:
+        canonical_id = old.id if old else str(json.loads((folder / "meta.json").read_text(encoding="utf-8")).get("id") or job_id)
+    except (OSError, ValueError):
+        canonical_id = job_id
+    task = _tasks.get(canonical_id)
+    if task is not None and not task.done():
+        raise HTTPException(status_code=409, detail="这个蒸馏任务还在运行，请先取消再重跑")
+    job_id = canonical_id
     source = folder / "source.md"
     if not source.exists():
         raise HTTPException(status_code=400,
@@ -1184,7 +1222,7 @@ async def rerun_distill(job_id: str) -> JSONResponse:
 
 
 @app.delete("/api/distill/{job_id}")
-def delete_distill(job_id: str) -> JSONResponse:
+async def delete_distill(job_id: str) -> JSONResponse:
     """删除蒸馏任务（软删除到 .trash，可还原）。"""
     folder = _resolve_distill_folder(job_id)
     if folder is None:
@@ -1192,6 +1230,10 @@ def delete_distill(job_id: str) -> JSONResponse:
     task = _tasks.get(job_id)
     if task is not None and not task.done():
         task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
     try:
         dest = _soft_delete(folder, "distill")
     except OSError as exc:
@@ -1239,6 +1281,10 @@ async def cancel_distill(job_id: str) -> JSONResponse:
     task = _tasks.get(job_id)
     if task and not task.done():
         task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
     job = _distill_jobs.get(job_id)
     if job:
         job.status, job.error_message = "error", "已由用户取消"
@@ -1368,6 +1414,9 @@ async def start_prepared(workflow_id: str, payload: RunPayload) -> JSONResponse:
     wf = _workflows.get(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
+    _check_workflow_operation(workflow_id)
+    if wf.current_step or any(s.started_at or s.status == "done" for s in wf.steps.values()):
+        raise HTTPException(status_code=409, detail="这本书已经开始创作，请用恢复操作继续，避免覆盖已有进度")
     if wf.status not in ("pending", "error"):
         raise HTTPException(status_code=400, detail=f"这个项目已经在跑了（{wf.status}），不能重复启动")
     task = _workflow_tasks.get(workflow_id)
@@ -1392,6 +1441,7 @@ async def approve(workflow_id: str, payload: ReviewPayload) -> JSONResponse:
     wf = _workflows.get(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
+    _check_workflow_operation(workflow_id)
     try:
         await wf.approve_review(payload.outline, payload.chapters)
     except ValueError as exc:
@@ -1422,7 +1472,8 @@ async def revise(workflow_id: str, payload: RevisePayload) -> JSONResponse:
     if task is not None and not task.done() and not wf.status.startswith("awaiting_"):
         raise HTTPException(status_code=409, detail="正在生成中，等这一步停下来再提意见")
     try:
-        result = await wf.revise_review(payload.feedback)
+        async with _workflow_operation(workflow_id):
+            result = await wf.revise_review(payload.feedback)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return JSONResponse(result)
@@ -1444,6 +1495,7 @@ async def restart(workflow_id: str, payload: RestartPayload = RestartPayload()) 
     wf = _workflows.get(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
+    _check_workflow_operation(workflow_id)
     mode = (payload.mode or "step").lower()
     if mode not in ("step", "chapter", "all"):
         raise HTTPException(status_code=400, detail=f"未知的重启方式：{mode}")
@@ -1481,14 +1533,22 @@ async def cancel(workflow_id: str) -> JSONResponse:
     wf = _workflows.get(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
+    _check_workflow_operation(workflow_id)
     task = _workflow_tasks.get(workflow_id)
     if task and not task.done():
         task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
     wf.status = "error"
     wf.error_message = "已由用户取消"
     from datetime import datetime
     wf.finished_at = datetime.now().isoformat(timespec="seconds")
     wf._save_state()
+    bus = _workflow_buses.get(workflow_id)
+    if bus is not None:
+        bus.put_nowait({"event": "error", "data": wf.to_dict()})
     return JSONResponse(wf.to_dict())
 
 
@@ -1590,13 +1650,17 @@ def rename_workflow(workflow_id: str, payload: RenamePayload) -> JSONResponse:
     if title == wf.input.title:
         return JSONResponse(wf.to_dict())
     old_dir = Path(wf.output_dir)
+    old_title = wf.input.title
+    _check_workflow_operation(workflow_id)
     wf.input.title = title
     try:
         new_dir = _rename_dir(old_dir, title, "novel")
     except OSError as exc:
-        wf.input.title = Path(old_dir).name  # 目录没动，标题也退回
+        wf.input.title = old_title
         raise HTTPException(status_code=500, detail=f"重命名目录失败：{exc}") from exc
     wf.output_dir = new_dir
+    if wf.archive_path:
+        wf.archive_path = str(new_dir / "final" / Path(wf.archive_path).name)
     wf._save_project()   # project.json 里写的是标题，得跟着落盘
     wf._save_state()     # state.json 里存了 output_dir 绝对路径
     return JSONResponse(wf.to_dict())
@@ -1611,6 +1675,7 @@ async def delete_workflow(workflow_id: str) -> JSONResponse:
     wf = _workflows.get(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
+    _check_workflow_operation(workflow_id)
     task = _workflow_tasks.get(workflow_id)
     if task is not None and not task.done():
         task.cancel()
@@ -1642,7 +1707,9 @@ def list_trash(kind: str = "") -> JSONResponse:
 @app.post("/api/trash/{name}/restore")
 def restore_trash(name: str, kind: str = "creation") -> JSONResponse:
     """把回收站里的项目放回原位，并重新挂载到运行列表。"""
-    folder = config.TRASH_DIR / kind / Path(name).name
+    if kind not in ("creation", "distill") or name in (".", "..") or Path(name).name != name:
+        raise HTTPException(status_code=400, detail="回收站项目无效")
+    folder = config.TRASH_DIR / kind / name
     if not folder.is_dir():
         raise HTTPException(status_code=404, detail="回收站里没有这个项目")
     origin = ""
@@ -1653,7 +1720,8 @@ def restore_trash(name: str, kind: str = "creation") -> JSONResponse:
         except Exception:
             origin = ""
     default_parent = config.CREATION_DIR if kind == "creation" else config.DISTILL_DIR
-    target = Path(origin) if origin else default_parent / folder.name
+    # Origins may refer to a previous location after moving the whole app.
+    target = default_parent / (Path(origin).name if origin else folder.name)
     if target.exists():
         # 原位已经有同名的了（删掉后又新建了一本），换个名字进来，谁都不覆盖
         target = target.parent / f"{target.name}-{random.randint(1000, 9999)}"
@@ -1677,7 +1745,9 @@ def restore_trash(name: str, kind: str = "creation") -> JSONResponse:
 @app.delete("/api/trash/{name}")
 def purge_trash(name: str, kind: str = "creation") -> JSONResponse:
     """彻底删除（不可恢复）。回收站清理由用户显式触发。"""
-    folder = config.TRASH_DIR / kind / Path(name).name
+    if kind not in ("creation", "distill") or name in (".", "..") or Path(name).name != name:
+        raise HTTPException(status_code=400, detail="回收站项目无效")
+    folder = config.TRASH_DIR / kind / name
     if not folder.is_dir():
         raise HTTPException(status_code=404, detail="回收站里没有这个项目")
     shutil.rmtree(folder)
@@ -1706,6 +1776,7 @@ def put_doc(workflow_id: str, payload: DocPayload) -> JSONResponse:
     wf = _workflows.get(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
+    _check_workflow_operation(workflow_id)
     try:
         return JSONResponse(wf.update_doc(payload.kind, payload.text, payload.chapter))
     except ValueError as exc:
@@ -1843,6 +1914,9 @@ def save_chapter(workflow_id: str, no: int, payload: ChapterEditPayload) -> JSON
     wf = _workflows.get(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
+    _check_workflow_operation(workflow_id)
+    if wf.status == "running":
+        raise HTTPException(status_code=409, detail="正在生成中，请等当前步骤结束再保存修改")
     if no not in wf.chapter_index():
         raise HTTPException(status_code=404, detail="该章节尚未生成")
     body = (payload.body or "").strip()
@@ -1850,6 +1924,10 @@ def save_chapter(workflow_id: str, no: int, payload: ChapterEditPayload) -> JSON
         raise HTTPException(status_code=400, detail="正文不能为空")
     wf._chapter(no)["polished"] = body
     wf._write(f"chapters/{no:03d}-polished.md", body)   # 顺带刷新索引里的标题/字数
+    if wf.archive_path:
+        chapters = [wf._chapter(n) for n in sorted(wf.chapter_index())]
+        full = "# " + wf.input.title + "\n\n" + "\n\n".join(c.get("polished") or c.get("draft", "") for c in chapters)
+        write_text(Path(wf.archive_path), full.strip() + "\n")
     wf._save_state()
     return JSONResponse({"ok": True, "no": no, "words": len(re.sub(r"\s", "", body))})
 
@@ -1918,6 +1996,7 @@ def mount_material(workflow_id: str, payload: MaterialPayload) -> JSONResponse:
     wf = _workflows.get(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
+    _check_workflow_operation(workflow_id)
     if not payload.job_id:
         raise HTTPException(status_code=400, detail="请先选择一份蒸馏产物")
     folder = _resolve_distill_folder(payload.job_id)
@@ -1944,6 +2023,7 @@ def clear_material(workflow_id: str) -> JSONResponse:
     wf = _workflows.get(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
+    _check_workflow_operation(workflow_id)
     material.clear(wf.output_dir)
     wf._save_state()
     return JSONResponse({"ok": True, "blocks": material.status(wf.output_dir)})
@@ -1954,6 +2034,7 @@ def unmount_material(workflow_id: str, key: str) -> JSONResponse:
     wf = _workflows.get(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
+    _check_workflow_operation(workflow_id)
     material.unmount(wf.output_dir, key)
     wf._save_state()
     return JSONResponse({"ok": True, "blocks": material.status(wf.output_dir)})
@@ -1991,7 +2072,10 @@ def get_adapt_plan(workflow_id: str) -> JSONResponse:
     wf = _workflows.get(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
-    return JSONResponse({"plan": adapt.load_plan(wf.output_dir)})
+    task = _workflow_operations.get(workflow_id)
+    return JSONResponse({"plan": adapt.load_plan(wf.output_dir),
+                         "running": bool(task and not task.done()),
+                         "phase": getattr(wf, "adapt_phase", "")})
 
 
 @app.post("/api/workflows/{workflow_id}/adapt")
@@ -2000,15 +2084,20 @@ async def run_adapt(workflow_id: str, payload: AdaptPayload) -> JSONResponse:
     wf = _workflows.get(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
+    if wf.status not in ("pending", "error") or wf.current_step:
+        raise HTTPException(status_code=409, detail="改编需要在开始创作之前完成")
     if not payload.opinions.strip():
         raise HTTPException(status_code=400, detail="请先写下你想怎么改（哪怕一句话也行）")
     try:
-        plan = await adapt.run_adapt(
-            wf, payload.opinions,
-            payload.chapters or wf.input.chapters,
-            payload.words_per_chapter or wf.input.words_per_chapter)
+        async with _workflow_operation(workflow_id):
+            plan = await adapt.run_adapt(
+                wf, payload.opinions,
+                payload.chapters or wf.input.chapters,
+                payload.words_per_chapter or wf.input.words_per_chapter)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        raise
     except Exception as exc:                      # 网关 / 模型问题
         raise HTTPException(status_code=502, detail=f"改编失败：{exc}") from exc
     return JSONResponse({"ok": True, "plan": plan})
@@ -2020,6 +2109,9 @@ def apply_adapt_plan(workflow_id: str) -> JSONResponse:
     wf = _workflows.get(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
+    _check_workflow_operation(workflow_id)
+    if wf.status not in ("pending", "error") or wf.current_step:
+        raise HTTPException(status_code=409, detail="这本书已经开始创作，不能覆盖成改编方案")
     try:
         result = adapt.apply_plan(wf)
     except ValueError as exc:
@@ -2042,7 +2134,7 @@ async def stream_workflow(workflow_id: str) -> StreamingResponse:
 
     def ended():
         wf = _workflows.get(workflow_id)
-        return bool(wf and wf.status in ("done", "error"))
+        return wf is None or wf.status in ("done", "error")
 
     return StreamingResponse(_sse_stream(bus, snapshot, ended),
                             media_type="text/event-stream", headers=SSE_HEADERS)
@@ -2102,7 +2194,7 @@ async def start_market_scan(payload: MarketScanPayload | None = None) -> JSONRes
     depth = max(1, min(market_scan.MAX_PAGES, depth))
 
     job_id = uuid.uuid4().hex[:12]
-    out_dir = MARKET_DIR / time.strftime("%Y%m%d-%H%M%S")
+    out_dir = MARKET_DIR / (time.strftime("%Y%m%d-%H%M%S") + "-" + job_id[:6])
     job: dict[str, Any] = {
         "id": job_id,
         "status": "running",

@@ -9,7 +9,7 @@
 </head>
 <body>
 <nav class="nav">
-<span class="brand"><span class="logo">📚</span> NovelForge</span>
+<a class="brand" href="/" aria-label="NovelForge 首页"><span class="logo">📚</span> NovelForge</a>
   <a class="link" href="/distill.html">📖 知识蒸馏</a>
   <a class="link" href="/create.html">✍️ 小说创作</a>
   <a class="link" href="/market.html">📊 扫榜选题</a>
@@ -31,7 +31,7 @@
     <h2>🧾 用过的供应商</h2>
     <p class="hint">每次保存都会把「默认」这套端点 + Key + 模型存一份。换回旧网关时选一个点「填入」，不用重打地址和密钥。只存本机 <code>.config/providers.json</code>（权限 600）。</p>
     <div class="row">
-      <select id="provider-pick" style="min-width:340px"><option value="">— 还没有存档，先保存一次配置 —</option></select>
+      <select id="provider-pick" style="min-width:0;flex:1 1 260px"><option value="">— 还没有存档，先保存一次配置 —</option></select>
       <button class="btn" id="provider-apply">📥 填入默认</button>
       <button class="btn sm ghost" id="provider-del">🗑 删掉这条</button>
       <span id="provider-msg" class="hint"></span>
@@ -64,11 +64,11 @@
 
 <script src="/app.js"></script>
 <script>
-const ROLE_ORDER = ["background", "outline", "chapter_outline", "writer", "polisher", "continuity", "archiver", "distiller"];
+let ROLE_ORDER = ["background", "outline", "chapter_outline", "writer", "polisher", "continuity", "archiver", "distiller", "reviewer"];
 let SETTINGS = {};
 const LABELS = {
   default: "默认", background: "🌍 背景设计", outline: "🗺️ 卷规划", chapter_outline: "📑 章节细纲",
-  writer: "✒️ 主笔创作", polisher: "✨ 润色修改", continuity: "🔗 连续性记忆", archiver: "📦 自动归档", distiller: "📚 知识蒸馏",
+  writer: "✒️ 主笔创作", polisher: "✨ 润色修改", continuity: "🔗 连续性记忆", archiver: "📦 自动归档", distiller: "📚 知识蒸馏", reviewer: "🔍 机器审稿",
 };
 
 // 该角色的该字段是否为「继承默认」（只在非默认角色判断）
@@ -193,11 +193,12 @@ function readForm() {
   // 组装 fallback
   for (const role of Object.keys(out)) {
     const s = out[role], fb = {};
+    const hasFallback = "fb_api_key" in s || "fb_base_url" in s || "fb_model" in s;
     if (s.fb_api_key) fb.api_key = s.fb_api_key;
     if (s.fb_base_url) fb.base_url = s.fb_base_url;
     if (s.fb_model) fb.model = s.fb_model;
     delete s.fb_api_key; delete s.fb_base_url; delete s.fb_model;
-    if ("fb_api_key" in s || "fb_base_url" in s || "fb_model" in s) {
+    if (hasFallback) {
       s.fallback = fb;   // 显式清空也要写回空对象
     }
   }
@@ -293,7 +294,7 @@ async function saveDefaultOnly() {
   if (cfg.fb_base_url) fb.base_url = cfg.fb_base_url;
   if (cfg.fb_model) fb.model = cfg.fb_model;
   delete cfg.fb_api_key; delete cfg.fb_base_url; delete cfg.fb_model;
-  if (Object.keys(fb).length) cfg.fallback = fb;
+  cfg.fallback = fb;
   const before = hostOf(effectiveVal("default", "base_url"));
   const after = hostOf(cfg.base_url);
   $("default-msg").textContent = "保存中…";
@@ -567,6 +568,8 @@ function renderDefault() {
 async function load() {
   const r = await API.get("/api/settings");
   SETTINGS = r.settings;
+  ROLE_ORDER = (r.roles || ROLE_ORDER).filter((role) => role !== "default");
+  Object.assign(LABELS, r.labels || {});
   renderDefault();
   $("roles").innerHTML = ROLE_ORDER.map(roleCard).join("");
   document.querySelectorAll("[data-test]").forEach((b) => b.onclick = () => testRole(b.dataset.test));

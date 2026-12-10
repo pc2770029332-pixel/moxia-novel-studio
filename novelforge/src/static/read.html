@@ -10,8 +10,8 @@
   .shelf-layout { display: grid; grid-template-columns: 260px 220px 1fr; gap: 14px; align-items: start; }
   @media (max-width: 1100px) { .shelf-layout { grid-template-columns: 1fr; } }
   .shelf-book { padding: 8px 10px; border-radius: 8px; cursor: pointer; border: 1px solid transparent; }
-  .shelf-book:hover { background: rgba(127,127,127,.10); }
-  .shelf-book--on { border-color: #3b82f6; background: rgba(59,130,246,.10); }
+  .shelf-book:hover { background: var(--panel-2); }
+  .shelf-book--on { border-color: var(--primary); background: var(--primary-soft); }
   .shelf-title { font-weight: 600; font-size: 14px; }
   .shelf-meta { font-size: 12px; opacity: .65; margin-top: 2px; }
   .reader-body { line-height: 1.9; font-size: 16px; white-space: pre-wrap; max-height: 72vh; overflow-y: auto; }
@@ -20,7 +20,7 @@
 </head>
 <body>
 <nav class="nav">
-<span class="brand"><span class="logo">📚</span> NovelForge</span>
+<a class="brand" href="/" aria-label="NovelForge 首页"><span class="logo">📚</span> NovelForge</a>
   <a class="link" href="/distill.html">📖 知识蒸馏</a>
   <a class="link" href="/create.html">✍️ 小说创作</a>
   <a class="link" href="/market.html">📊 扫榜选题</a>
@@ -56,8 +56,8 @@
       </div>
       <div class="reader-body" id="reader-body"><div class="empty">从左侧选一本书，再点一章开始读。</div></div>
       <div class="row" style="margin-top:10px">
-        <button class="btn small ghost" id="prev-ch">← 上一章</button>
-        <button class="btn small ghost" id="next-ch">下一章 →</button>
+        <button class="btn small ghost" id="prev-ch" disabled>← 上一章</button>
+        <button class="btn small ghost" id="next-ch" disabled>下一章 →</button>
       </div>
     </div>
   </div>
@@ -66,6 +66,14 @@
 <script src="/app.js"></script>
 <script>
 const shelf = { books: [], wf: "", chapters: [], no: 0 };
+let bookRequest = 0;
+let chapterRequest = 0;
+
+function updateNavigation() {
+  const index = shelf.chapters.findIndex((chapter) => chapter.no === shelf.no);
+  $("prev-ch").disabled = index <= 0;
+  $("next-ch").disabled = index < 0 || index >= shelf.chapters.length - 1;
+}
 
 function wordsText(n) { return n ? `${n} 字` : ""; }
 
@@ -95,15 +103,28 @@ function renderShelf() {
 }
 
 async function openBook(wf) {
+  const request = ++bookRequest;
+  chapterRequest++;
   shelf.wf = wf;
+  shelf.chapters = []; shelf.no = 0;
+  $("reader-title").textContent = "未选择章节";
+  $("reader-meta").textContent = "";
+  $("reader-body").textContent = "目录加载中…";
+  $("toc-count").textContent = "";
+  updateNavigation();
   renderShelf();
   $("toc").innerHTML = `<div class="empty">目录加载中…</div>`;
   try {
     const cdata = await API.get(`/api/workflows/${encodeURIComponent(wf)}/chapters?light=1`);
+    if (request !== bookRequest) return;
     const rows = cdata && cdata.chapters ? cdata.chapters : (Array.isArray(cdata) ? cdata : []);
     shelf.chapters = rows.filter((r) => r && (r.has_polished || r.has_draft));
     $("toc-count").textContent = shelf.chapters.length ? `${shelf.chapters.length} 章` : "";
-    if (!shelf.chapters.length) { $("toc").innerHTML = `<div class="empty">这本书还没有正文</div>`; return; }
+    if (!shelf.chapters.length) {
+      $("toc").innerHTML = `<div class="empty">这本书还没有正文</div>`;
+      $("reader-body").textContent = "这本书还没有正文";
+      return;
+    }
     $("toc").innerHTML = shelf.chapters.map((c) => `
       <div class="chapter-item" data-no="${c.no}">
         <span class="chapter-no">${c.no}</span>
@@ -113,27 +134,38 @@ async function openBook(wf) {
     $("toc").querySelectorAll(".chapter-item").forEach((el) => {
       el.onclick = () => openChapter(Number(el.getAttribute("data-no")));
     });
-    openChapter(shelf.chapters[shelf.chapters.length - 1].no);
-  } catch (e) { $("toc").innerHTML = `<div class="empty">目录加载失败：${esc(e.message)}</div>`; }
+    await openChapter(shelf.chapters[shelf.chapters.length - 1].no);
+  } catch (e) {
+    if (request !== bookRequest) return;
+    $("toc").innerHTML = `<div class="empty">目录加载失败：${esc(e.message)}</div>`;
+    $("reader-body").textContent = "目录读取失败，请重新选择作品";
+  }
 }
 
 async function openChapter(no) {
   if (!shelf.wf || !no) return;
+  const wf = shelf.wf;
+  const request = ++chapterRequest;
   shelf.no = no;
+  updateNavigation();
+  $("reader-body").textContent = "正文加载中…";
   $("toc").querySelectorAll(".chapter-item").forEach((el) => {
     el.classList.toggle("active", Number(el.getAttribute("data-no")) === no);
   });
   try {
-    const c = await API.get(`/api/workflows/${encodeURIComponent(shelf.wf)}/chapters/${no}`);
+    const c = await API.get(`/api/workflows/${encodeURIComponent(wf)}/chapters/${no}`);
+    if (request !== chapterRequest || wf !== shelf.wf) return;
     const text = (c.polished || c.draft || c.body || "").trim();
     const name = c.title || `第 ${no} 章`;
     $("reader-title").textContent = name;
-    $("reader-meta").textContent = `${text.length} 字${c.polished ? " · 已润色" : " · 草稿"}`;
+    $("reader-meta").textContent = `${text.replace(/\s/g, "").length} 字${c.polished ? " · 已润色" : " · 草稿"}`;
     $("reader-body").innerHTML = text
       ? text.split(/\n{2,}/).map((p) => `<p>${esc(p)}</p>`).join("")
       : `<div class="empty">这一章还没有正文</div>`;
     $("reader-body").scrollTop = 0;
-  } catch (e) { $("reader-body").innerHTML = `<div class="empty">读取失败：${esc(e.message)}</div>`; }
+  } catch (e) {
+    if (request === chapterRequest) $("reader-body").innerHTML = `<div class="empty">读取失败：${esc(e.message)}</div>`;
+  }
 }
 
 function step(delta) {

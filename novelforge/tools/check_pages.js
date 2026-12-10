@@ -70,6 +70,7 @@ function runPage(name, appJs, html) {
     EventSource: class { constructor(u) { this.url = u; } close() {} addEventListener() {} },
     fetch: async (u, o) => { calls.push(String(u)); return { ok: true, json: async () => ({}) }; },
     alert() {}, confirm: () => true,
+    addEventListener() {},
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     __calls: calls,
   };

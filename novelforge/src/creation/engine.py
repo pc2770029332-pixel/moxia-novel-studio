@@ -21,6 +21,7 @@ from .. import skill_router as skills
 # 项目素材箱：把蒸馏产物按块复制进本项目，各环节只吃自己那块。
 # 与旧的 reference（整份 distillation.json）并存，老项目照旧能跑。
 from . import material
+from ..storage import write_text
 
 
 def _bounded_int(value: Any, default: int, low: int, high: int) -> int:
@@ -507,7 +508,7 @@ class NovelWorkflow:
         self.status, self.current_step, self.current_chapter = "pending", "", novel_input.start_chapter
         chapters_per_volume = max(1, math.ceil(novel_input.volume_words / novel_input.words_per_chapter))
         self.current_volume = max(1, math.ceil(novel_input.start_chapter / chapters_per_volume))
-        self.batch_end = min(novel_input.batch_size, novel_input.chapters)
+        self.batch_end = min(novel_input.start_chapter + novel_input.batch_size - 1, novel_input.chapters)
         self.error_message, self.created_at, self.finished_at = "", datetime.now().isoformat(timespec="seconds"), ""
         self.background, self.volume_plan, self.chapter_outline, self.continuity = "", "", "", ""
         # 细纲连着三章标同一钩子时，本章被强制换成的类型（只用于提示词与回执）
@@ -551,8 +552,16 @@ class NovelWorkflow:
         for attr in ("created_at", "finished_at", "current_step", "current_chapter", "current_volume", "batch_end", "error_message", "status", "archive_path"):
             if attr in saved: setattr(wf, attr, saved[attr])
         wf.background = wf._read("bible.md"); wf.volume_plan = wf._read(f"volumes/{wf.current_volume:03d}/volume-plan.md")
-        wf.chapter_outline = wf._read(f"outline/batches/{wf.current_chapter:03d}.md")
+        # current_chapter advances within a batch and before its body review.
+        # Restore the batch that actually contains those chapters.
+        outline_limit = wf.batch_end if wf.current_step in ("body_review", "handoff_review") else wf.current_chapter
+        batches = sorted((output_dir / "outline/batches").glob("[0-9][0-9][0-9].md"))
+        candidates = [p for p in batches if int(p.stem) <= outline_limit]
+        wf.chapter_outline = candidates[-1].read_text(encoding="utf-8") if candidates else ""
         wf.continuity = wf._read("memory/continuity.md")
+        if wf.archive_path:
+            archive = output_dir / "final" / Path(wf.archive_path).name
+            wf.archive_path = str(archive) if archive.is_file() else ""
         wf.continuity_state = wf._load_continuity_state()
         for key, raw in (saved.get("steps") or {}).items():
             if key in wf.steps and isinstance(raw, dict):
@@ -574,7 +583,7 @@ class NovelWorkflow:
             wf.status, wf.current_step, wf.error_message = "error", "background", "背景设定没有生成内容，请检查 AI 配置后重试"
             wf.steps["background"].status = "error"
             wf.steps["background"].error = wf.error_message
-        if wf.status not in {"done", "error", "awaiting_background_review", "awaiting_review", "awaiting_chapter_review", "awaiting_body_review", "awaiting_handoff_review"}:
+        if wf.status not in {"pending", "done", "error", "awaiting_background_review", "awaiting_review", "awaiting_chapter_review", "awaiting_body_review", "awaiting_handoff_review"}:
             wf.status, wf.error_message = "error", "上次运行被服务重启中断，可点击重试继续"
         wf._save_state(); return wf
 
@@ -948,7 +957,7 @@ class NovelWorkflow:
         try:
             hist = self.output_dir / ".history"
             hist.mkdir(parents=True, exist_ok=True)
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             (hist / f"{path.stem}-{stamp}{path.suffix}").write_text(old, encoding="utf-8")
             same = sorted(hist.glob(f"{path.stem}-*{path.suffix}"))
             for p in same[:-HISTORY_KEEP]:
@@ -968,7 +977,7 @@ class NovelWorkflow:
                     self._archive_version(path, old)
             except Exception:
                 pass
-        path.write_text(content, encoding="utf-8")
+        write_text(path, content)
         self._refresh_index_entry(relative, content)
         return path
 
@@ -999,6 +1008,8 @@ class NovelWorkflow:
             except Exception: pass
 
     async def _step(self, key: str, status: str, output: str | None = None, error: str = "") -> None:
+        if status == "running":
+            self.current_step = key
         step = self.steps[key]; step.status, step.error = status, error
         if output is not None: step.output = output
         if status == "running" and not step.started_at: step.started_at = datetime.now().isoformat(timespec="seconds")
@@ -1031,12 +1042,13 @@ class NovelWorkflow:
                     snapshot = "".join(chunks)
                     self.steps[key].output = snapshot
                     if partial_rel:
-                        await asyncio.to_thread(self._write, partial_rel, snapshot, False)
-        except Exception:
+                        self._write(partial_rel, snapshot, False)
+        except (Exception, asyncio.CancelledError):
             # 中断也要保住已经生成的部分，让用户能看见并手动接续 / 重试续写
+            self.steps[key].output = "".join(chunks)
             if partial_rel and buf_len:
                 try:
-                    await asyncio.to_thread(self._write, partial_rel, "".join(chunks), False)
+                    self._write(partial_rel, "".join(chunks), False)
                 except Exception:
                     pass
             raise
@@ -1307,19 +1319,23 @@ class NovelWorkflow:
 
     async def approve_review(self, content: str, chapter_edits: dict[str, str] | None = None) -> None:
         if self.status not in {"awaiting_background_review", "awaiting_review", "awaiting_chapter_review", "awaiting_body_review", "awaiting_handoff_review"}: raise ValueError("当前不在审核阶段")
+        if self.steps[self.current_step].status == "done":
+            raise ValueError("这个审核已经确认，请等待流程继续")
         if self.status == "awaiting_background_review" and content.strip():
             self.background = content.strip(); self._write("bible.md", self.background)
         if self.status == "awaiting_review" and content.strip():
             self.volume_plan = content.strip(); self._write(f"volumes/{self.current_volume:03d}/volume-plan.md", self.volume_plan)
         if self.status == "awaiting_chapter_review" and content.strip():
             self.chapter_outline = content.strip(); self._write(f"outline/batches/{self.current_chapter:03d}.md", self.chapter_outline)
+            for no in range(self.current_chapter, self.batch_end + 1):
+                self._write(f"outline/chapters/{no:03d}.md", _split_outline(self.chapter_outline).get(no, ""))
         if self.status == "awaiting_body_review" and chapter_edits:
             for raw_no, body in chapter_edits.items():
                 try: no = int(raw_no)
                 except (TypeError, ValueError): continue
                 if no not in self.chapter_index() or not str(body).strip(): continue
-                self.chapters[no]["polished"] = str(body).strip()
-                self._write(f"chapters/{no:03d}-polished.md", self.chapters[no]["polished"])
+                self._chapter(no)["polished"] = str(body).strip()
+                self._write(f"chapters/{no:03d}-polished.md", str(body).strip())
         await self._step(self.current_step, "done", "已人工确认"); self.review_event.set()
 
     def prepare_retry(self) -> None:
@@ -1397,7 +1413,7 @@ class NovelWorkflow:
         self.current_chapter = self.input.start_chapter
         chapters_per_volume = max(1, math.ceil(self.input.volume_words / self.input.words_per_chapter))
         self.current_volume = max(1, math.ceil(self.input.start_chapter / chapters_per_volume))
-        self.batch_end = min(self.input.batch_size, self.input.chapters)
+        self.batch_end = min(self.current_chapter + self.input.batch_size - 1, self.input.chapters)
         for key, st in list(self.steps.items()):
             self.steps[key] = StepState(key, st.label)
         self.status, self.current_step, self.error_message, self.finished_at = "pending", "", "", ""
@@ -1433,7 +1449,7 @@ class NovelWorkflow:
         cpp = max(1, math.ceil(self.input.volume_words / self.input.words_per_chapter))
         self.current_chapter = self.input.start_chapter
         self.current_volume = max(1, math.ceil(self.current_chapter / cpp))
-        self.batch_end = min(self.input.batch_size, self.input.chapters)
+        self.batch_end = min(self.current_chapter + self.input.batch_size - 1, self.input.chapters)
         self._save_project()
         self._save_state()
 
@@ -1461,7 +1477,10 @@ class NovelWorkflow:
             self.steps[self.current_step].status = "done"
             self.steps[self.current_step].output = "已在运行中跳过此审核"
             self.review_event.set()
-        self.batch_end = min(self.current_chapter + self.input.batch_size - 1, self.input.chapters)
+        # A generated batch keeps its original boundary. A changed batch size
+        # takes effect when the next outline is generated.
+        if not self.chapter_outline:
+            self.batch_end = min(self.current_chapter + self.input.batch_size - 1, self.input.chapters)
         self._save_project()
         self._save_state()
 
@@ -1535,7 +1554,9 @@ class NovelWorkflow:
 
     async def step_chapter_outline(self) -> None:
         await self._step("chapter_outline", "running")
-        end = min(self.current_chapter + self.input.batch_size - 1, self.input.chapters)
+        chapters_per_volume = max(1, math.ceil(self.input.volume_words / self.input.words_per_chapter))
+        end = min(self.current_chapter + self.input.batch_size - 1,
+                  self.current_volume * chapters_per_volume, self.input.chapters)
         self.batch_end = end
 
         # 「直接用参考细纲」分支：不调模型，把参考书这一批的细纲搬过来。
@@ -2596,6 +2617,32 @@ class NovelWorkflow:
         for key in ("chapter_outline", "chapter_review", "writer", "polisher", "continuity", "body_review"):
             self.steps[key] = StepState(key, self.steps[key].label)
 
+    async def _finish_batch(self) -> None:
+        """Resume the body/handoff gates before beginning another batch."""
+        if self.current_step != "handoff_review":
+            self.current_step = "body_review"
+            self._save_state()
+            if not self.input.skip_body_review and self.steps["body_review"].status != "done":
+                await self._wait_for_review("body_review", "awaiting_body_review", "body_review_required")
+            elif self.input.skip_body_review:
+                await self._step("body_review", "done", "项目设置已跳过正文审核")
+            self.chapter_outline = ""
+            self._reset_batch_steps()
+
+        chapters_per_volume = max(1, math.ceil(self.input.volume_words / self.input.words_per_chapter))
+        volume_end = min(self.current_volume * chapters_per_volume, self.input.chapters)
+        if volume_end < self.current_chapter <= self.input.chapters:
+            handoff = "# 第 %d 卷交接信息\n\n%s" % (self.current_volume, self.continuity)
+            self._write(f"volumes/{self.current_volume:03d}/handoff.md", handoff)
+            if self.steps["handoff_review"].status != "done":
+                await self._wait_for_review("handoff_review", "awaiting_handoff_review", "handoff_review_required", handoff)
+            self.current_volume += 1
+            self.volume_plan = ""
+            for key in ("outline", "review", "handoff_review"):
+                self.steps[key] = StepState(key, self.steps[key].label)
+        self.current_step = "chapter_outline"
+        self._save_state()
+
     async def run(self) -> None:
         if self.status == "done": return
         self.status, self.error_message, self.finished_at = "running", "", ""
@@ -2605,12 +2652,15 @@ class NovelWorkflow:
                 self.current_step = "background"; await self.step_background()
             if self.steps["background_review"].status != "done":
                 await self._wait_for_review("background_review", "awaiting_background_review", "background_review_required", self.background)
+            if self.current_step in ("body_review", "handoff_review"):
+                await self._finish_batch()
             while self.current_chapter <= self.input.chapters:
                 if self.steps["outline"].status != "done" or not self.volume_plan:
                     self.current_step = "outline"; await self.step_volume_plan()
-                    if not self.input.skip_volume_review:
-                        await self._wait_for_review("review", "awaiting_review", "review_required")
-                    else: await self._step("review", "done", "项目设置已跳过卷规划审核")
+                if not self.input.skip_volume_review and self.steps["review"].status != "done":
+                    await self._wait_for_review("review", "awaiting_review", "review_required", self.volume_plan)
+                elif self.input.skip_volume_review:
+                    await self._step("review", "done", "项目设置已跳过卷规划审核")
                 if self.steps["chapter_outline"].status != "done" or not self.chapter_outline:
                     self.current_step = "chapter_outline"; await self.step_chapter_outline()
                 if not self.input.skip_outline_review and self.steps["chapter_review"].status != "done":
@@ -2623,27 +2673,17 @@ class NovelWorkflow:
                     # 先看索引判断是否需要处理，已完成的章节连正文都不用读
                     if self._needs_chapter(no):
                         await self.step_chapter(no)
-                self.current_chapter = self.batch_end + 1; self._save_state()
-                if not self.input.skip_body_review and self.steps["body_review"].status != "done":
-                    await self._wait_for_review("body_review", "awaiting_body_review", "body_review_required")
-                elif self.input.skip_body_review:
-                    await self._step("body_review", "done", "项目设置已跳过正文审核")
-                chapters_per_volume = max(1, math.ceil(self.input.volume_words / self.input.words_per_chapter))
-                volume_end = min(self.current_volume * chapters_per_volume, self.input.chapters)
-                self.chapter_outline = ""
-                self._reset_batch_steps()
-                if self.current_chapter > volume_end and self.current_chapter <= self.input.chapters:
-                    handoff = "# 第 %d 卷交接信息\n\n%s" % (self.current_volume, self.continuity)
-                    self._write(f"volumes/{self.current_volume:03d}/handoff.md", handoff)
-                    if self.steps["handoff_review"].status != "done":
-                        await self._wait_for_review("handoff_review", "awaiting_handoff_review", "handoff_review_required", handoff)
-                    self.current_volume += 1; self.volume_plan = ""
-                    self.steps["outline"] = StepState("outline", "本卷规划")
-                    self.steps["review"] = StepState("review", "卷规划审核")
-                self._save_state()
+                self.current_chapter = self.batch_end + 1
+                await self._finish_batch()
             if self.steps["archiver"].status != "done" or not self.archive_path:
                 self.current_step = "archiver"; await self.step_archive()
             self.status = "done"; self.finished_at = datetime.now().isoformat(timespec="seconds"); self._save_state(); await self._emit("done", self.to_dict())
+        except asyncio.CancelledError:
+            self.status, self.error_message = "error", "运行已中断，可重试当前步骤继续"
+            self.finished_at = datetime.now().isoformat(timespec="seconds")
+            self._save_state()
+            await self._emit("error", {"message": self.error_message, **self.to_dict()})
+            raise
         except Exception as exc:
             self.status, self.error_message = "error", str(exc); self.finished_at = datetime.now().isoformat(timespec="seconds")
             if self.current_step in self.steps: await self._step(self.current_step, "error", error=str(exc))

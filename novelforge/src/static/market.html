@@ -9,11 +9,10 @@
   /* 这几张表列多、名字长：表头不换行，书名那一列允许折行，窄屏可横向滚动 */
   #table, #books, #picks { overflow-x: auto; }
   #table table, #books table, #picks table { font-size: 12.5px; }
-  #table th, #table td, #picks th, #picks td { white-space: nowrap; padding: 5px 9px; }
+  #table th, #table td, #picks th, #picks td, #books th, #books td { white-space: nowrap; padding: 5px 9px; }
   /* 元素/书名两张卡片里的表：左对齐、占满宽度，别被默认的 margin:auto 居中 */
   #titles table, #elements table { width: 100%; margin: 0 0 4px; font-size: 12.5px; }
   #titles th, #titles td, #elements th, #elements td { padding: 5px 9px; text-align: left; }
-  #books th, #books td { padding: 5px 9px; }
   #books th { white-space: nowrap; }
   #books td:first-child { min-width: 220px; }
   /* 全局 select 是 width:100%，放在筛选条里会各占一行，这里收回来自适应 */
@@ -25,12 +24,45 @@
   .score { font-weight: 700; }
   .chip-group { margin-top: 8px; }
   .chip-group-title { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+
+/* 前10章弹层（2026-12-09）：扫榜只看元信息，要读正文时按需现抓，不落库 */
+.ch-layer{position:fixed;inset:0;background:var(--overlay);display:flex;align-items:center;
+  justify-content:center;z-index:200;padding:24px}
+.ch-layer[hidden]{display:none}
+.ch-box{background:var(--panel);border:1px solid var(--border);border-radius:12px;width:min(940px,100%);max-height:88vh;
+  display:flex;flex-direction:column;box-shadow:0 14px 50px rgba(0,0,0,.3);overflow:hidden}
+.ch-head{display:flex;align-items:center;gap:10px;padding:12px 16px;
+  border-bottom:1px solid var(--border);flex-wrap:wrap}
+.ch-head b{font-size:15px}
+.ch-body{overflow:auto;padding:16px 18px;line-height:1.9;font-size:14px;white-space:pre-wrap}
+.ch-body .ch-t{display:block;margin:16px 0 4px;font-weight:700;color:var(--muted);font-size:13px}
+.ch-body .ch-t:first-child{margin-top:0}
+button.mini[data-chapters]{padding:1px 7px;font-size:12px;margin-left:6px;cursor:pointer;
+  border:1px solid var(--border);border-radius:5px;background:var(--panel);color:var(--text)}
+button.mini[data-chapters]:hover{background:var(--panel-2)}
+
+/* 阅读器布局：左目录 + 右正文 */
+.ch-main{display:flex;flex:1;min-height:0}
+.ch-nav{width:170px;flex:none;overflow:auto;padding:10px 6px;
+  border-right:1px solid var(--border);font-size:12.5px}
+.ch-nav a{display:block;padding:4px 9px;border-radius:5px;color:inherit;text-decoration:none;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ch-nav a:hover{background:var(--panel-2)}
+.ch-nav a.on{background:var(--primary-soft);color:var(--primary-d);font-weight:600}
+.ch-skel{padding:20px;color:var(--muted);font-size:13px;line-height:2}
+.ch-skel i{display:inline-block;width:7px;height:7px;border-radius:50%;
+  background:currentColor;margin-right:5px;animation:chb 1s infinite alternate}
+.ch-skel i:nth-child(2){animation-delay:.3s}
+.ch-skel i:nth-child(3){animation-delay:.6s}
+@keyframes chb{from{opacity:.2}to{opacity:1}}
+.ch-sec{max-width:44em}
+@media(max-width:780px){.ch-nav{display:none}}
 </style>
 <script>(function(){try{var m=localStorage.getItem("novelforge-theme")||"auto";if(m==="dark"||m==="light")document.documentElement.setAttribute("data-theme",m);}catch(e){}})();</script>
 </head>
 <body>
 <nav class="nav">
-<span class="brand"><span class="logo">📚</span> NovelForge</span>
+<a class="brand" href="/" aria-label="NovelForge 首页"><span class="logo">📚</span> NovelForge</a>
   <a class="link" href="/distill.html">📖 知识蒸馏</a>
   <a class="link" href="/create.html">✍️ 小说创作</a>
   <a class="link" href="/market.html">📊 扫榜选题</a>
@@ -45,9 +77,7 @@
 <div class="container">
   <div class="page-head">
     <h1>📊 扫榜选题</h1>
-    <p>抓番茄榜单，回答三个问题：<b>现在什么题材火</b>、<b>比上次涨了还是跌了</b>、<b>哪本值得拆着学</b>。
-       每个分类抓「阅读榜」（30 万字以上，现在最火）+「新书榜」（30 万字以下，新人还有没有位置），
-       每榜最多 100 本，抓多少由下面的「扫多深」决定。</p>
+    <p>抓番茄榜单，查看题材热度、榜单变化和适合拆解的样本。每个分类抓阅读榜与新书榜，每榜最多 100 本。</p>
   </div>
 
   <div class="grid cols-2">
@@ -62,10 +92,10 @@
 
       <label>扫多深</label>
       <select id="depth">
-        <option value="1">浅（每榜 1 页 = 20 本/分类，最快）</option>
-        <option value="3" selected>标准（每榜 3 页 = 60 本/分类）</option>
-        <option value="5">深（每榜 5 页 = 100 本/分类）</option>
-        <option value="10">全量（每榜 10 页 = 200 本/分类，最慢）</option>
+        <option value="1">浅（每榜 10 本/分类，最快）</option>
+        <option value="3" selected>标准（每榜约 30 本/分类）</option>
+        <option value="5">深（每榜约 50 本/分类）</option>
+        <option value="10">最深（每榜最多 100 本/分类，最慢）</option>
       </select>
 
       <label>扫哪些分类</label>
@@ -79,8 +109,7 @@
       <div class="row" style="margin-top:12px">
         <button class="btn primary" id="start">🚀 开始扫榜</button>
       </div>
-      <div class="hint">不选任何分类 = 扫该频道全部分类。
-        男频 19 个分类：浅约 30 秒、标准约 1 分钟、全量约 3 分钟。男女频都扫再翻一倍。</div>
+      <div class="hint">不选任何分类 = 扫该频道全部分类。扫榜需要访问番茄榜单，预计时间会随分类数量和抓取深度增加。</div>
 
       <div id="progress-wrap" style="margin-top:12px">
         <div class="empty">尚未开始</div>
@@ -169,6 +198,10 @@ let picked = new Set();    // 选中的分类，存 "频道:分类id"（男女�
 let catGroups = [];        // [{gender, label, cats:[{id,name}]}]
 let catCache = {};         // gender -> cats
 let pollTimer = null;
+let categoryRequest = 0;
+let scanRequest = 0;
+let activeScan = "";
+try { activeScan = localStorage.getItem("novelforge-active-market-scan") || ""; } catch (e) {}
 
 function num(v, digits) {
   if (v === null || v === undefined || v === "") return "—";
@@ -210,6 +243,7 @@ async function getCats(gender) {
 }
 
 async function loadCategories(sel) {
+  const request = ++categoryRequest;
   const genders = sel === "all" ? [1, 0] : [parseInt(sel, 10)];
   const hint = $("cats-hint");
   hint.textContent = "正在读取分类表…";
@@ -219,10 +253,12 @@ async function loadCategories(sel) {
     for (let i = 0; i < genders.length; i += 1) {
       const g = genders[i];
       const cats = await getCats(g);
+      if (request !== categoryRequest || $("gender").value !== sel) return;
       catGroups.push({ gender: g, label: g === 1 ? "男频" : "女频", cats: cats });
     }
     renderCats();
   } catch (e) {
+    if (request !== categoryRequest) return;
     hint.textContent = "分类表读不到（" + e.message + "），可以不选，直接扫全部分类。";
   }
 }
@@ -276,6 +312,8 @@ function renderProgress(job) {
 }
 
 async function startScan() {
+  const request = ++scanRequest;
+  clearTimeout(pollTimer);
   const sel = $("gender").value;
   const genders = sel === "all" ? [1, 0] : [parseInt(sel, 10)];
   const categories = [];
@@ -286,7 +324,10 @@ async function startScan() {
   try {
     const r = await API.post("/api/market/scan",
       { genders: genders, categories: categories, depth: depth });
-    poll(r.job_id);
+    if (request !== scanRequest) return;
+    activeScan = r.job_id;
+    try { localStorage.setItem("novelforge-active-market-scan", activeScan); } catch (e) {}
+    poll(r.job_id, request);
   } catch (e) {
     $("start").disabled = false;
     renderProgress({ status: "error", phase: "起不来", error: e.message });
@@ -294,13 +335,17 @@ async function startScan() {
   }
 }
 
-async function poll(jobId) {
+async function poll(jobId, request) {
+  if (request !== scanRequest || activeScan !== jobId) return;
   clearTimeout(pollTimer);
   try {
     const job = await API.get("/api/market/scan/" + jobId);
+    if (request !== scanRequest || activeScan !== jobId) return;
     renderProgress(job);
     if (job.status === "done") {
       $("start").disabled = false;
+      activeScan = "";
+      try { localStorage.removeItem("novelforge-active-market-scan"); } catch (e) {}
       showResult(job.result);
       loadHistory();
       toast("扫榜完成，共 " + ((job.result && job.result.count) || 0) + " 行");
@@ -308,13 +353,18 @@ async function poll(jobId) {
     }
     if (job.status === "error") {
       $("start").disabled = false;
+      activeScan = "";
+      try { localStorage.removeItem("novelforge-active-market-scan"); } catch (e) {}
       toast(job.error || "扫榜失败", true);
       return;
     }
-    pollTimer = setTimeout(function () { poll(jobId); }, 800);
+    pollTimer = setTimeout(function () { poll(jobId, request); }, 800);
   } catch (e) {
+    if (request !== scanRequest || activeScan !== jobId) return;
     $("start").disabled = false;
     renderProgress({ status: "error", phase: "轮询失败", error: e.message });
+    activeScan = "";
+    try { localStorage.removeItem("novelforge-active-market-scan"); } catch (storageError) {}
   }
 }
 
@@ -379,7 +429,7 @@ function showResult(payload) {
       + "<th>字数（万）</th><th>在读（万）</th><th>状态</th><th>套路/金手指</th></tr></thead><tbody>"
       + picks.slice(0, 10).map(function (b, i) {
         return "<tr><td>" + (i + 1) + "</td>"
-          + "<td>" + esc(b.name_raw || b.id) + "</td>"
+          + "<td>" + esc(b.name_raw || b.id) + chBtn(b) + "</td>"
           + "<td>" + esc(catLabel(b)) + "</td>"
           + '<td class="score">' + num(b.score) + "</td>"
           + "<td>" + num(b.word_wan) + "</td><td>" + num(b.reading_wan) + "</td>"
@@ -586,6 +636,16 @@ function renderTrend(trend) {
   box.innerHTML = html;
 }
 
+/* 书名后面的「看10章」按钮。
+   起点等站解析来的书的 id 是别的东西，不是番茄 bookId —— 只给纯数字的加按钮，
+   否则点了会 502。 */
+function chBtn(b) {
+  var bid = String((b && b.id) || "").replace(/^\/page\//, "");
+  if (!bid || !/^\d{6,}$/.test(bid)) return "";
+  return '<button class="mini" data-chapters="' + esc(bid) + '" data-name="'
+    + esc((b && b.name_raw) || "") + '">看10章</button>';
+}
+
 function renderBooks() {
   if (!current) return;
   const wantCat = $("book-cat").value;
@@ -610,7 +670,7 @@ function renderBooks() {
     + "<th>书名</th><th>分类</th><th>榜</th><th>分</th><th>字数（万）</th><th>在读（万）</th><th>状态</th><th>更新</th>"
     + "</tr></thead><tbody>"
     + rows.slice(0, 300).map(function (b) {
-      return "<tr><td>" + esc(b.name_raw || b.id) + "</td>"
+      return "<tr><td>" + esc(b.name_raw || b.id) + chBtn(b) + "</td>"
         + "<td>" + esc(catLabel(b)) + "</td>"
         + "<td>" + esc((b.ranks || []).join("、")) + "</td>"
         + '<td class="score">' + num(b.score) + "</td>"
@@ -641,6 +701,10 @@ async function loadHistory() {
 }
 
 async function openScan(id) {
+  clearTimeout(pollTimer);
+  activeScan = "";
+  scanRequest++;
+  try { localStorage.removeItem("novelforge-active-market-scan"); } catch (e) {}
   try {
     const payload = await API.get("/api/market/scans/" + encodeURIComponent(id));
     showResult(payload);
@@ -683,10 +747,147 @@ document.addEventListener("change", function (ev) {
 });
 
 loadCategories("1");
+if (activeScan) {
+  const request = ++scanRequest;
+  $("start").disabled = true;
+  poll(activeScan, request);
+}
 loadHistory().then(function () {
   const first = document.querySelector("#history .item[data-scan]");
   if (first && !current) openScan(first.getAttribute("data-scan"));
 });
+</script>
+
+<div id="ch-layer" class="ch-layer" hidden>
+  <div class="ch-box">
+    <div class="ch-head">
+      <b id="ch-title">前10章</b>
+      <span class="meta" id="ch-meta"></span>
+      <span class="grow"></span>
+      <button class="mini" id="ch-distill">AI 拆解</button>
+      <button class="mini" id="ch-copy">复制全文</button>
+      <a class="mini" id="ch-txt" target="_blank" rel="noopener">纯文本</a>
+      <button class="mini" id="ch-close">关闭</button>
+    </div>
+    <div class="ch-main">
+      <nav class="ch-nav" id="ch-nav"></nav>
+      <div class="ch-body" id="ch-content"></div>
+    </div>
+  </div>
+</div>
+<script>
+/* 前10章阅读器（2026-12-09）
+   正文一律现抓、只在内存里，不写进 books.json —— 扫榜回答「写什么」，不是「读什么」。
+   番茄未登录只开放前 10 章全文，第 11 章起是试读片段，接口用 is_preview 标出来。 */
+var CH = { bookId: "", text: "", data: null, seq: 0 };
+
+function chEl(id) { return document.getElementById(id); }
+
+function chSkeleton(msg) {
+  chEl("ch-content").innerHTML = '<div class="ch-skel"><i></i><i></i><i></i> ' + esc(msg) + "</div>";
+  chEl("ch-nav").innerHTML = "";
+}
+
+async function openChapters(bookId, bookName) {
+  var layer = chEl("ch-layer");
+  var seq = ++CH.seq;
+  layer.hidden = false;
+  CH.bookId = bookId; CH.text = ""; CH.data = null;
+  chEl("ch-title").textContent = bookName || bookId;
+  chEl("ch-meta").textContent = "";
+  chEl("ch-txt").href = "/api/market/book/" + bookId + "/chapters.txt?n=10";
+  chSkeleton("正在抓取前 10 章……首次约 3 秒，抓过一次再点就是秒开");
+  var t0 = Date.now();
+  try {
+    var data = await API.get("/api/market/book/" + bookId + "/chapters?n=10");
+    if (seq !== CH.seq) return;                       // 用户已经点了别的书
+    var secs = ((Date.now() - t0) / 1000).toFixed(1);
+    CH.data = data;
+    chEl("ch-meta").textContent = "全书 " + data.total + " 章 · 完整 "
+      + data.full_chapters + " 章 · " + data.chars_total + " 字 · " + secs + "s";
+    renderChapters(data);
+  } catch (e) {
+    if (seq !== CH.seq) return;
+    chEl("ch-meta").textContent = "抓取失败";
+    chEl("ch-content").innerHTML = '<div class="ch-skel">抓取失败：'
+      + esc(String((e && e.message) || e)) + "<br><br>"
+      + '<button class="mini" data-retry="1">重试</button></div>';
+    var btn = chEl("ch-content").querySelector("[data-retry]");
+    if (btn) btn.onclick = function () { openChapters(bookId, bookName); };
+  }
+}
+
+function renderChapters(data) {
+  var nav = [], body = [];
+  (data.chapters || []).forEach(function (c, i) {
+    var id = "chp-" + i;
+    var short = String(c.title || "").replace(/^第\d+章[\s，,、]*/, "") || ("第" + (i + 1) + "章");
+    nav.push('<a href="#' + id + '" data-idx="' + i + '">' + esc(short) + "</a>");
+    body.push('<div class="ch-sec" id="' + id + '"><span class="ch-t">' + esc(c.title)
+      + "　" + c.chars + "字" + (c.is_preview ? "（试读片段，番茄未登录只给这些）" : "")
+      + "</span>" + esc(c.content || "") + "</div>");
+  });
+  chEl("ch-nav").innerHTML = nav.join("");
+  chEl("ch-content").innerHTML = body.join("");
+  chEl("ch-content").scrollTop = 0;
+  var first = chEl("ch-nav").querySelector("a");
+  if (first) first.classList.add("on");
+  CH.text = (data.chapters || []).map(function (c) {
+    return c.title + "　" + c.chars + "字" + (c.is_preview ? "（试读）" : "") + "\n" + (c.content || "");
+  }).join("\n\n");
+}
+
+chEl("ch-nav").addEventListener("click", function (e) {
+  var a = e.target.closest && e.target.closest("a");
+  if (!a) return;
+  e.preventDefault();
+  var target = document.getElementById("chp-" + a.getAttribute("data-idx"));
+  if (target) target.scrollIntoView({ block: "start", behavior: "smooth" });
+  Array.prototype.forEach.call(this.querySelectorAll("a"), function (x) { x.classList.remove("on"); });
+  a.classList.add("on");
+});
+
+document.addEventListener("click", function (e) {
+  var btn = e.target.closest && e.target.closest("[data-chapters]");
+  if (btn) openChapters(btn.getAttribute("data-chapters"), btn.getAttribute("data-name") || "");
+});
+
+function closeChapters() { chEl("ch-layer").hidden = true; }
+chEl("ch-close").onclick = closeChapters;
+chEl("ch-layer").addEventListener("click", function (e) { if (e.target === this) closeChapters(); });
+document.addEventListener("keydown", function (e) {
+  if (e.key === "Escape" && !chEl("ch-layer").hidden) closeChapters();
+});
+
+chEl("ch-copy").onclick = function () {
+  if (!CH.text) return;
+  var btn = this;
+  navigator.clipboard.writeText(CH.text).then(function () {
+    btn.textContent = "已复制 " + Math.round(CH.text.length / 1000) + "k字";
+    setTimeout(function () { btn.textContent = "复制全文"; }, 1800);
+  });
+};
+
+chEl("ch-distill").onclick = async function () {
+  if (!CH.text) { alert("正文还没抓下来，等抓完再点"); return; }
+  var name = chEl("ch-title").textContent || "未命名书籍";
+  var wan = Math.round(CH.text.length / 10000 * 10) / 10;
+  if (!confirm("把《" + name + "》的前 10 章交给 AI 拆解？\n\n"
+      + "约 " + wan + " 万字，起一个蒸馏任务：\n"
+      + "· 会真的调用你的模型配置，跑十几分钟\n"
+      + "· 产出六件套（总纲/细纲/文风/人物卡/世界观/情节脉络）\n\n"
+      + "点「确定」就开始。")) return;
+  var btn = this;
+  btn.disabled = true; btn.textContent = "提交中…";
+  try {
+    var r = await API.post("/api/distill/start",
+      { title: name, text: CH.text, depth: "medium", outline_grain: 1 });
+    location.href = "/distill.html?job=" + r.job_id;
+  } catch (e) {
+    btn.disabled = false; btn.textContent = "AI 拆解";
+    alert("提交失败：" + ((e && e.message) || e));
+  }
+};
 </script>
 </body>
 </html>

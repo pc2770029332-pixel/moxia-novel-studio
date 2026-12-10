@@ -1,4 +1,5 @@
 :root {
+  color-scheme: only light;
   --bg: #f5f6f8;
   --panel: #ffffff;
   --panel-2: #fafbfc;
@@ -42,6 +43,7 @@
    注意 :root 与 [data-theme="dark"] 的优先级：属性选择器更高，所以用户
    手动切换一定压过系统偏好。 */
 :root[data-theme="dark"] {
+  color-scheme: only dark;
   --bg: #14161a;
   --panel: #1c1f25;
   --panel-2: #23272e;
@@ -78,6 +80,7 @@
 /* 跟随系统偏好（用户没手动选过时生效） */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]):not([data-theme="dark"]) {
+    color-scheme: only dark;
     --bg: #14161a;
     --panel: #1c1f25;
     --panel-2: #23272e;
@@ -115,6 +118,7 @@
 [data-theme="dark"] .btn.success { color: #0d1117; }
 
 * { box-sizing: border-box; }
+html, body { overflow-x: clip; }
 body {
   margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   background: var(--bg); color: var(--text); line-height: 1.6; font-size: 14px;
@@ -144,11 +148,12 @@ a:hover { text-decoration: underline; }
 
 /* 卡片/网格 */
 .grid { display: grid; gap: 16px; }
-.grid.cols-2 { grid-template-columns: 1fr 1fr; }
-.grid.cols-3 { grid-template-columns: repeat(3, 1fr); }
+.grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 @media (max-width: 860px) { .grid.cols-2, .grid.cols-3 { grid-template-columns: 1fr; } }
 
 .card {
+  min-width: 0;
   background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 18px; box-shadow: var(--shadow);
 }
@@ -164,7 +169,7 @@ input, textarea, select {
 textarea { resize: vertical; min-height: 110px; line-height: 1.55; }
 input:focus, textarea:focus, select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-ring); }
 .row { display: flex; gap: 12px; }
-.row > div { flex: 1; }
+.row > div { flex: 1; min-width: 0; }
 .hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
 .checkbox { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); margin: 8px 0; }
 .checkbox input { width: auto; }
@@ -242,6 +247,7 @@ input.inh:focus, select.inh:focus { border-color: var(--primary); color: var(--t
 .toast.show { opacity: 1; }
 .kv { display: flex; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
 .pill { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; }
+.pill--error { color: var(--err); border-color: var(--err-border); background: var(--err-soft); }
 
 /* ===== 新增：连接状态指示 ===== */
 .conn { font-size: 12px; color: var(--muted); margin-right: 10px; white-space: nowrap; }
@@ -414,26 +420,67 @@ input.inh:focus, select.inh:focus { border-color: var(--primary); color: var(--t
 
 /* 小说信息：篇幅推算提示（章数/批数/卷数都是算出来的，得让人先看见） */
 .plan-hint{margin:6px 0 2px;padding:7px 9px;border-radius:6px;font-size:12px;line-height:1.55;
-  color:#9aa4b2;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06)}
-.plan-hint b{color:#e6e9ef;font-weight:600}
-.plan-hint--warn{color:#f0c674;background:rgba(240,198,116,.08);border-color:rgba(240,198,116,.28)}
-.plan-hint .plan-warn{margin-top:4px;color:#f0c674}
+  color:var(--muted);background:var(--panel-2);border:1px solid var(--border)}
+.plan-hint b{color:var(--text);font-weight:600}
+.plan-hint--warn{color:var(--warn-d);background:var(--warn-soft);border-color:var(--warn)}
+.plan-hint .plan-warn{margin-top:4px;color:var(--warn-d)}
 
 /* 小说信息：题材 chips / 更多设置折叠 */
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
 .chip{padding:3px 10px;border-radius:999px;font-size:12px;cursor:pointer;
-  background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.10);color:#aab3c0;
+  background:var(--panel-2);border:1px solid var(--border);color:var(--muted);
   font-family:inherit;line-height:1.7}
-.chip:hover{background:rgba(255,255,255,.09);color:#e6e9ef}
-.chip--on{background:rgba(110,168,254,.18);border-color:rgba(110,168,254,.55);color:#bcd8ff}
+.chip:hover{background:var(--fill);color:var(--text)}
+.chip--on{background:var(--primary-soft);border-color:var(--primary);color:var(--primary-d)}
 .more-toggle{display:flex;align-items:center;gap:8px;width:100%;margin:10px 0 4px;padding:7px 10px;
-  border-radius:6px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.08);
-  color:#aab3c0;font-family:inherit;font-size:12px;cursor:pointer;text-align:left}
-.more-toggle:hover{background:rgba(255,255,255,.06);color:#e6e9ef}
+  border-radius:6px;background:var(--panel-2);border:1px solid var(--border);
+  color:var(--muted);font-family:inherit;font-size:12px;cursor:pointer;text-align:left}
+.more-toggle:hover{background:var(--fill);color:var(--text)}
 .more-toggle__tri{width:0;height:0;border-left:4px solid transparent;border-right:4px solid transparent;
   border-top:5px solid currentColor;transition:transform .15s}
 .more-toggle--open .more-toggle__tri{transform:rotate(180deg)}
-.more-toggle__hint{color:#6b7480;margin-left:auto;font-size:11px}
+.more-toggle__hint{color:var(--muted);margin-left:auto;font-size:11px}
+
+.btn, .nav a.link { white-space: nowrap; }
+.btn:focus-visible, a:focus-visible, .chip:focus-visible, .more-toggle:focus-visible {
+  outline: 2px solid var(--primary); outline-offset: 3px;
+}
+.nav .brand { color: var(--text); text-decoration: none; }
+.entry-card { display: block; color: var(--text); }
+.entry-card:hover { text-decoration: none; border-color: var(--primary); }
+.card-head, .reader-head { flex-wrap: wrap; }
+.card-head select { width: auto; max-width: 100%; }
+.md-body, .reader-body, .item .grow, .page-head, .shelf-title { overflow-wrap: anywhere; min-width: 0; }
+.fc-body { overflow-x: auto; }
+.filter-bar select { width: auto; max-width: 100%; }
+
+@media (max-width: 1100px) {
+  .nav { flex-wrap: wrap; gap: 4px; }
+  .nav .path { display: none; }
+}
+@media (max-width: 600px) {
+  .container { padding: 16px 12px 40px; }
+  .nav { padding: 8px 12px; position: static; }
+  .nav .brand { width: calc(100% - 70px); margin-right: 0; }
+  .nav a.link { padding: 7px 10px; }
+  .nav .spacer { display: none; }
+  .nav #theme-toggle { position: absolute; top: 13px; right: 12px; }
+  .row { flex-wrap: wrap; gap: 8px; }
+  .row > div { flex-basis: 100%; }
+  .card { padding: 14px; }
+  .list .item { flex-wrap: wrap; }
+  .list .item .grow { flex: 1 1 100%; }
+  .reader-head { gap: 8px; }
+  .chapters-layout { flex-direction: column; }
+  .chapters-layout .chapter-list { width: 100%; max-height: 220px; }
+  .filecard .fc-head { flex-wrap: wrap; }
+  .toast { max-width: calc(100vw - 24px); width: max-content; }
+  .field-label { flex-wrap: wrap; gap: 4px; }
+  .more-toggle__hint { display: none; }
+  .field-tools { flex-wrap: wrap; }
+  .shelf-layout { grid-template-columns: minmax(0, 1fr); }
+  .modal, .ch-layer { padding: 12px; }
+}
 
 /* ===== 取材区：蒸馏产物拆块勾选 ===== */
 .src-list{display:flex;flex-direction:column;gap:6px;margin:10px 0}

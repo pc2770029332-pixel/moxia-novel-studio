@@ -9,7 +9,7 @@
 </head>
 <body>
 <nav class="nav">
-<span class="brand"><span class="logo">📚</span> NovelForge</span>
+<a class="brand" href="/" aria-label="NovelForge 首页"><span class="logo">📚</span> NovelForge</a>
   <a class="link" href="/distill.html">📖 知识蒸馏</a>
   <a class="link" href="/create.html">✍️ 小说创作</a>
   <a class="link" href="/market.html">📊 扫榜选题</a>
@@ -28,30 +28,30 @@
   </div>
 
   <div class="grid cols-2" style="margin-bottom:16px">
-    <div class="card" style="cursor:pointer" onclick="location.href='/distill.html'">
+    <a class="card entry-card" href="/distill.html">
       <h2>📖 知识蒸馏</h2>
       <p class="hint">上传一本书 → 产出六份能直接用的素材：全书总纲 / 章节细纲 / 文风档案 + 人物卡 / 世界观设定 / 情节脉络，存入 <code>蒸馏/</code>。</p>
-    </div>
-    <div class="card" style="cursor:pointer" onclick="location.href='/create.html'">
+    </a>
+    <a class="card entry-card" href="/create.html">
       <h2>✍️ 小说创作</h2>
       <p class="hint">先「取材」把蒸馏产物挂到这本书上、可再「改编」成自己的书，然后背景 → 卷规划 → 细纲 → 主笔 → 润色 → 归档，存入 <code>小说创作/</code>。</p>
-    </div>
-    <div class="card" style="cursor:pointer" onclick="location.href='/market.html'">
+    </a>
+    <a class="card entry-card" href="/market.html">
       <h2>📊 扫榜选题</h2>
       <p class="hint">抓番茄榜单，看「哪个题材在读量高」「新人还有没有位置」：阅读榜 + 新书榜各取头部，聚合成题材热度表，存入 <code>扫榜/</code>。</p>
-    </div>
-    <div class="card" style="cursor:pointer" onclick="location.href='/read.html'">
+    </a>
+    <a class="card entry-card" href="/read.html">
       <h2>📚 书房</h2>
       <p class="hint">把写好的章节当书读：按卷按章翻，只看润色后的成稿，不分心。</p>
-    </div>
-    <div class="card" style="cursor:pointer" onclick="location.href='/config.html'">
+    </a>
+    <a class="card entry-card" href="/config.html">
       <h2>⚙️ 模型配置</h2>
       <p class="hint">为每个创作角色与蒸馏角色单独填写 API Key / 端点 / 模型，支持备用端点与连接测试。</p>
-    </div>
-    <div class="card" style="cursor:pointer" onclick="location.href='/prompts.html'">
+    </a>
+    <a class="card entry-card" href="/prompts.html">
       <h2>📝 提示词</h2>
       <p class="hint">逐个环节改提示词：默认值随代码更新，你改过的会单独留档，可一键还原。</p>
-    </div>
+    </a>
   </div>
 
   <div class="grid cols-2">
@@ -81,12 +81,12 @@ async function loadHome() {
   } catch (e) { document.getElementById("distill-list").innerHTML = '<div class="empty">加载失败</div>'; }
 
   try {
-    const wj = await API.get("/api/workflows");
+    const wj = await API.get("/api/workflows?light=1&limit=6");
     const wl = document.getElementById("wf-list");
     if (!wj.workflows.length) wl.innerHTML = '<div class="empty">还没有创作记录</div>';
     else wl.innerHTML = wj.workflows.slice(0, 6).map(w => `
       <div class="item" onclick="location.href='/create.html?wf=${encodeURIComponent(w.id)}'">
-        <div class="grow"><div><b>${esc(w.input.title)}</b></div><div class="meta">${w.input.genre} · ${w.chapters_count} 章 · ${fmtTime(w.created_at)}</div></div>
+        <div class="grow"><div><b>${esc(w.input.title)}</b></div><div class="meta">${esc(w.input.genre)} · ${w.chapters_count} 章 · ${fmtTime(w.created_at)}</div></div>
         ${statusBadge(w.status)}
       </div>`).join("");
   } catch (e) { document.getElementById("wf-list").innerHTML = '<div class="empty">加载失败</div>'; }
