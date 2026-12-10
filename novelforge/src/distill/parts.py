@@ -227,6 +227,238 @@ def style_prompt(content: str, max_chars: int = 6000) -> str:
     return out
 
 
+# ---------------------------------------------------------------- 文风卡
+# 为什么还要在上面那层之后再压一道
+#
+#   文风档案是「给人看懂」的产物。每条禁令都带统计证据
+#   （「统计中 — 每千字 0.0 次，8 段采样零出现」），每条指令都带解释。
+#   主笔**每章**都要吃这一块，这些字纯属白烧。
+#
+#   更要命的是两个结构病：
+#     重复——禁区第 1 条「不出现破折号」和指令第 10 条「全章禁止破折号」
+#           是同一句话，28 条里 12 条在互相重复；
+#     打架——附录 A 说「长句 ≤5.2%」（容差带上限），指令说「≤2.9%」（原文值），
+#           同一个指标两个数，模型只会随机挑一个执行。
+#
+#   所以这一层把它改写成「规则卡」，只做三件事：
+#     数字只留一个值（原文实测值），容差带交给体检脚本，不进提示词；
+#     禁令压成一行，短列表的遵守率高于散文；
+#     指令去重后**封顶 8 条**，超了按顺序砍——不是越多越好，
+#     超过二十条约束模型就只记住开头几条。
+#
+#   实测（灾变时代·前100章）：1550 字 → 约 620 字，且没有一条重复。
+_STYLE_METRICS: tuple[tuple[tuple[str, ...], str, str, str], ...] = (
+    # (匹配关键词（任一命中即可）, 卡片标签, 取法, 单位)
+    #   target = 优先取「原文 X」那个实测值
+    #   range  = 取区间（章长、段长这类是"边界"，不是"目标"）
+    # 关键词给多个是因为模型写这一节时措辞不固定：
+    # 同一份档案里「句子长度中位数」和「句长中位数」都出现过。
+    (("句子长度", "句长"), "句长中位", "target", "字"),
+    (("长句",), "长句≥50字", "target", "%"),
+    (("短句",), "短句≤10字", "target", "%"),
+    (("对白",), "对白占比", "target", "%"),
+    (("段落长度", "段长"), "段长中位", "range", "字"),
+    (("单章字数", "单章"), "单章字数", "range", "字"),
+)
+
+# 这套指纹是**我们自己**在蒸馏提示词里要求的负面清单，所以可以按名归类。
+# 归不上类的（这本书独有的禁令）走兜底分支，不会被丢。
+_STYLE_BAN_KEYS: tuple[tuple[str, str], ...] = (
+    ("—", "破折号"),
+    ("；", "分号"),
+    ("、", "顿号罗列"),
+    ("不是", "「不是…而是…」"),
+    ("仿佛", "仿佛/宛如/犹如"),
+    ("凝固", "「空气凝固」类套话"),
+    ("首先", "首先/其次/综上"),
+    ("五官", "五官长相"),
+    ("气味", "气味温度触觉"),
+)
+
+
+def _clean_num(s: str) -> str:
+    """`20.0` → `20`，`2.90` → `2.9`。卡片里不需要多余的小数位。"""
+    try:
+        return f"{float(s):g}"
+    except ValueError:
+        return s
+
+
+def _cmp_sign(line: str) -> str:
+    """这一行是「上限」「下限」还是「目标值」。
+
+    原文措辞决定符号：模型看到「≤2.9%」和「≥29.5%」才不会搞反方向，
+    一律写成「≈」等于没给边界。
+    """
+    if re.search(r"不得超过|不超过|以下|以内|至多|不能超过", line):
+        return "≤"
+    if re.search(r"不低于|不少于|至少|以上", line):
+        return "≥"
+    return "≈"
+
+
+def _style_numbers(content: str) -> list[str]:
+    """把「附录 A 硬约束」的 6 个指标压成一行，每个指标只留一个数。
+
+    优先取「原文 X」——那是实测值，模型照着写才有意义；
+    区间只在章长/段长这类"边界"指标上保留。
+    """
+    sec, _ = pick_sections(content, ("硬约束",))
+    if not sec:
+        return []
+    out: list[str] = []
+    used: set[str] = set()
+    for line in sec.splitlines():
+        line = line.strip()
+        if not line.startswith(("-", "*", "·")):
+            continue
+        for kws, label, mode, unit in _STYLE_METRICS:
+            if label in used or not any(k in line for k in kws):
+                continue
+            target = re.search(r"原文[^\d%]{0,8}([\d.]+)\s*(字|%)", line)
+            rng = re.search(r"([\d.]+)\s*[–—\-~至]\s*([\d.]+)", line)
+            val = ""
+            if mode == "range":
+                if rng:
+                    val = f"{_clean_num(rng.group(1))}–{_clean_num(rng.group(2))}{unit}"
+                elif target:
+                    val = f"{_clean_num(target.group(1))}{unit}"
+            else:
+                if target:
+                    val = f"{_clean_num(target.group(1))}{target.group(2) or unit}"
+                elif rng:
+                    val = f"{_clean_num(rng.group(1))}–{_clean_num(rng.group(2))}{unit}"
+            if val:
+                sign = _cmp_sign(line) if mode == "target" else ""
+                out.append(f"{label}{sign}{val}")
+                used.add(label)
+                break
+    return out
+
+
+def _style_bans(content: str) -> list[str]:
+    """负面清单压成一行。先按固定指纹归类，归不上的兜底保留。"""
+    sec, _ = pick_sections(content, ("AI 味禁区",))
+    if not sec:
+        return []
+    out: list[str] = []
+    for frag, label in _STYLE_BAN_KEYS:
+        if frag in sec:
+            out.append(label)
+    # 兜底：这本书独有、不在上面指纹表里的禁令
+    for line in sec.splitlines():
+        line = line.strip()
+        if not line or not line[0].isdigit():
+            continue
+        body = re.sub(r"^\d+[.、]\s*", "", line)
+        body = body.replace("**", "")
+        if any(frag in body for frag, _ in _STYLE_BAN_KEYS):
+            continue
+        head = re.split(r"[。；]", body)[0].strip()
+        if 4 <= len(head) <= 30:
+            out.append(head)
+    return out[:12]
+
+
+# ---- 11 维：每一维都带原文引例，都是能用的
+# 旧做法把 11 维整批砍掉、只留「禁区 + 指令 + 硬约束」三节，理由是
+# 「其余九维是让人看懂的说明文」——这个判断是错的。逐节读下来，
+# 二（句子节奏）、三（对白写法）、五（描写密度）、十一（爽点与钩子）
+# 全是「带例子的写法指令」，比那三节里的祈使句更可执行。
+#
+# 但也不能全塞：7497 字一次性给，模型只读头尾，中间作废。
+# 所以分两层——常驻四维当地基，其余按「本章功能」检索。
+STYLE_DIMS: tuple[tuple[str, str], ...] = (
+    ("view",     "叙事视角"),
+    ("rhythm",   "句子节奏"),
+    ("dialog",   "对白写法"),
+    ("psych",    "心理描写"),
+    ("density",  "描写密度"),
+    ("words",    "用词偏好"),
+    ("rhetoric", "修辞习惯"),
+    ("emotion",  "情绪表达"),
+    ("para",     "段落与换行"),
+    ("chapter",  "章节结构"),
+    ("hook",     "爽点与钩子手法"),
+)
+
+# 常驻四维：跟「这一章写什么」无关，是每一章都要的地基
+STYLE_ALWAYS: tuple[str, ...] = ("rhythm", "dialog", "emotion", "para")
+
+# 按「本章功能」追加。function 只有这六种取值（灾变时代前 100 章实测：
+# 推进主线 43 / 爽点释放 33 / 过渡铺垫 16 / 埋伏笔 3 / 塑造人物 3 / 情感升温 2）。
+STYLE_BY_FUNCTION: dict[str, tuple[str, ...]] = {
+    "爽点释放": ("hook",),
+    "推进主线": ("chapter", "density"),
+    "塑造人物": ("psych", "view"),
+    "情感升温": ("psych",),
+    "过渡铺垫": ("chapter",),
+    "埋伏笔":   ("hook", "chapter"),
+}
+
+# 永远不进提示词：这两维是词频表，对"怎么写"没有指令价值
+STYLE_NEVER: tuple[str, ...] = ("words", "rhetoric")
+
+_STYLE_DIM_LABEL = dict(STYLE_DIMS)
+
+
+def style_dimensions(function: str = "") -> list[str]:
+    """这一章该给哪几维。function 认不出来（空/没见过的值）就只给常驻四维。
+
+    宁可少给也不要乱给：给错维度比不给更糟，模型会照着无关的规矩写。
+    """
+    picked = list(STYLE_ALWAYS)
+    for d in STYLE_BY_FUNCTION.get((function or "").strip(), ()):
+        if d not in picked and d not in STYLE_NEVER:
+            picked.append(d)
+    return picked[:6]
+
+
+def style_card(content: str, function: str = "", max_chars: int = 2800) -> str:
+    """文风档案 → 这一章要看的写法卡。给模型的那一版，不是给人看的那一版。
+
+    和「文风档案.md」的区别只有三处：
+      数字压成一行，每个指标只留实测值（原文里同一指标给了两个数，模型会随机挑）；
+      禁令压成一行（原文每条都带统计证据，28 条里 12 条在互相重复）；
+      11 维按章型检索，不再整批砍掉、也不再整批塞进去。
+
+    一节都抽不到时返回空串，由调用方决定退回全文还是报缺。
+    """
+    if not content.strip():
+        return ""
+    secs = split_sections(content)
+
+    def body_of(dim: str) -> str:
+        kw = _STYLE_DIM_LABEL[dim]
+        for h, b in secs:
+            if kw in h:
+                return b.strip()
+        return ""
+
+    nums = _style_numbers(content)
+    bans = _style_bans(content)
+    got = [(d, body_of(d)) for d in style_dimensions(function)]
+    got = [(d, b) for d, b in got if b]
+    if not (nums or bans or got):
+        return ""
+
+    head = "【文风卡】本书的写法，照做，不是参考。"
+    if function.strip():
+        head += f"（本章功能：{function.strip()}）"
+    lines = [head]
+    if nums:
+        lines.append("数｜" + "｜".join(nums))
+    if bans:
+        lines.append("禁｜" + "｜".join(bans))
+    for d, b in got:
+        lines.append(f"── {_STYLE_DIM_LABEL[d]} ──")
+        lines.append(b)
+    card = "\n".join(lines)
+    if len(card) > max_chars:
+        card = card[:max_chars].rstrip() + "\n……（卡片超长已截断）"
+    return card
+
+
 # ---------------------------------------------------------------- 主入口
 def build_parts(distill_dir: str | Path) -> list[Part]:
     """扫一个蒸馏目录，产出全部块（顺序按 BLOCKS.order）。

@@ -1893,7 +1893,7 @@ class NovelWorkflow:
                 # 卡片是作者钉死的人设与规则，按本章相关度挑；与 AI 生成的背景冲突时以卡片为准
                 cards=cards_text,
                 **self._craft()
-                ) + self._material_block("writer") + self._prose_note() + self._hook_note(no) + (
+                ) + self._material_block("writer", no) + self._prose_note() + self._hook_note(no) + (
                     f"\n\n【篇幅硬约束】本章正文不得少于 {max(self.input.words_per_chapter, _MIN_PLATFORM_CHARS + 100)} 个汉字。"
                     f"写不到就继续往下写：多一次对抗回合、多一处具体判定、多一句必须回应的对白，"
                     f"不许用环境描写、心理独白、回忆插叙凑字数。字数不达标的章节会被平台判为不合格。")
@@ -1930,7 +1930,7 @@ class NovelWorkflow:
                      **self._craft())
                      # 润色是「正文唯一入口」，也是 AI 味最后一道关。
                      # 文风块（硬约束 + AI 味禁区 + 祈使句）必须在这儿再过一遍。
-                     + self._material_block("polisher")
+                     + self._material_block("polisher", no)
                      # 再附一份体检：初稿到底差在哪一项、差多少。
                      # 只讲规则没用（模型会点头然后照旧），报数字它才改。
                      + material.style_check(self.output_dir, c["draft"])
@@ -2433,16 +2433,23 @@ class NovelWorkflow:
         return "\n".join(lines)
 
     # ===== 参考素材：项目素材箱优先，旧的整包挂载兜底 =====
-    def _material_block(self, step: str) -> str:
+    def _material_block(self, step: str, chapter_no: int = 0) -> str:
         """取本项目挂载的素材里「这个环节该吃的那几块」。
 
         素材箱是按项目目录读的（`<项目>/素材/`），所以 A 书的素材
         永远不可能出现在 B 书的提示词里 —— 这是隔离的实现方式，不是约定。
 
+        chapter_no 只有主笔/润色会传：文风块按**本章功能**检索维度
+        （爽点章给爽点公式、塑造人物章给心理描写）。传 0 就是只给常驻四维。
+
         没挂素材时回落到旧的 `reference`（整份 distillation.json）：
         老项目照旧能用，新项目走新路。
         """
-        text = material.block_for_step(self.output_dir, step)
+        function = ""
+        if chapter_no:
+            row = material.outline_for_chapter(self.output_dir, chapter_no) or {}
+            function = str(row.get("function") or "")
+        text = material.block_for_step(self.output_dir, step, function=function)
         if text.strip():
             return text
         return self._reference_block(step)

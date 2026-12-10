@@ -497,14 +497,17 @@ _STEP_BUDGET = {
 }
 
 
-def block_for_step(project_dir: str | Path, step: str) -> str:
+def block_for_step(project_dir: str | Path, step: str, function: str = "") -> str:
     """把某个环节该吃的块拼成一段可附加到 user prompt 的文本。
 
     压缩策略按块分：
-      style   → 只留「硬约束 / AI 味禁区 / 给主笔的写作指令」（每章都塞，必须小）
+      style   → 按**本章功能**检索维度（常驻四维 + 0~2 维专题），见 P.style_card
       outline → 大纲环节压成「一章一行」的骨架表；
                 细纲环节**跳过**，改用 reference_outline_block(no) 逐章取
       其余    → 全文，超预算才按比例截断
+
+    function 只有 writer / polisher 会传（取本章细纲的「本章功能」字段）。
+    传空就是只给常驻四维——宁可按最保守的给，也不要乱给。
     """
     idx = load_index(project_dir)
     if not idx.get("blocks"):
@@ -522,7 +525,10 @@ def block_for_step(project_dir: str | Path, step: str) -> str:
         if not raw.strip():
             continue
         if key == "style":
-            body = P.style_prompt(raw, max_chars=min(6000, budget))
+            body = P.style_card(raw, function=function, max_chars=min(2800, budget))
+            if not body.strip():
+                # 卡片抽不出来（档案缺节/格式太乱）→ 退回旧的三节，宁可多给不要给空
+                body = P.style_prompt(raw, max_chars=min(6000, budget))
         elif key == "outline":
             rows = outline_rows(project_dir)
             body = P.outline_skeleton(rows, max_chars=budget) if rows else raw

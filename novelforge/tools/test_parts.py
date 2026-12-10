@@ -114,6 +114,103 @@ def test_style_prompt() -> None:
     check(len(P.style_prompt(long_md)) <= 6100, "超长时截断，不无限膨胀")
 
 
+# ---------------------------------------------------------------- 4.5 文风卡
+_FAKE_STYLE = """## 二、句子节奏
+
+句长中位数 20 字。
+
+## 三、对白写法
+
+提示语绝大多数在前。
+
+## 五、描写密度
+
+器物 > 动作 > 环境 > 外貌。
+
+## 八、情绪表达
+
+生理反应 + 动作幅度。
+
+## 九、段落与换行
+
+一段 1-2 句。
+
+## 十一、爽点与钩子手法
+
+质疑 → 抛数据 → 震惊。
+
+## 十二、AI 味禁区
+
+1. **不出现破折号。** 统计中 `—` 每千字 0.0 次，8 段采样零出现。
+2. **不出现分号。** 统计中 `；` 每千字 0.0 次。
+3. **不出现「不是……而是……」句式。** 8 段采样零出现。
+
+## 十三、给主笔的写作指令
+
+1. 全章禁止出现破折号、分号、顿号罗列。
+
+## 附录 A · 给主笔的硬约束（可数、可比对）
+
+- 句子长度中位数落在 12.0–28.0 字之间（原文 20.0 字）
+- 长句（≥50 字）占比不得超过 5.2%（原文只有 2.9%）
+- 短句（≤10 字）占比保持在 14.6%–34.0%（原文 24.3%）
+- 对白占比不低于 20.6%（原文 29.5%）
+- 段落长度中位数 13.2–30.8 字，不要写成大段密排
+- 单章字数控制在 2006–2833 字（原文平均 2361 字）
+"""
+
+
+def test_style_card() -> None:
+    print("【4.5】文风卡（按章型检索，给模型看的那一版）")
+    card = P.style_card(_FAKE_STYLE, "爽点释放")
+
+    # --- 数字：一个指标只留一个数，容差带不进提示词
+    check("句长中位≈20字" in card, "句长取「原文」实测值，不取容差区间")
+    check("长句≥50字≤2.9%" in card, "长句取原文值且方向为「不超过」")
+    check("对白占比≥29.5%" in card, "对白取原文值且方向为「不低于」")
+    check("短句≤10字≈24.3%" in card, "「保持在」是目标值，不是下限（曾误判成 ≥）")
+    check("5.2%" not in card, "容差带上限 5.2% 不进提示词（和 2.9% 打架的那个）")
+    check("20.6%" not in card, "容差带下限 20.6% 不进提示词")
+    check(card.count("长句≥50字") == 1, "同一指标只出现一次")
+
+    # --- 禁令：压成一行、去重、砍掉论证
+    check("破折号" in card and "分号" in card, "负面清单保留")
+    check("每千字" not in card, "统计论证被砍掉（对生成零贡献）")
+    check(card.count("破折号") == 1, "禁令不重复（原文禁区第 1 条和指令第 10 条说的是同一件事）")
+
+    # --- 11 维按章型检索
+    check("爽点与钩子手法" in card, "爽点章给「爽点与钩子」")
+    check("对白写法" in card and "句子节奏" in card, "常驻四维永远在")
+    check("描写密度" not in card, "爽点章不给「描写密度」（不是这章需要的）")
+    check("用词偏好" not in card and "修辞习惯" not in card, "词频表两维永远不进提示词")
+
+    # --- 章型映射
+    check("hook" in P.style_dimensions("爽点释放"), "爽点释放 → hook")
+    check("hook" not in P.style_dimensions("过渡铺垫"), "过渡铺垫 → 不给 hook")
+    check("density" in P.style_dimensions("推进主线"), "推进主线 → 描写密度")
+    check(P.style_dimensions("") == list(P.STYLE_ALWAYS), "没有章型 → 只给常驻四维")
+    check(P.style_dimensions("瞎写的值") == list(P.STYLE_ALWAYS), "认不出的章型 → 只给常驻四维，不猜")
+    all_dims = {d for f in P.STYLE_BY_FUNCTION for d in P.style_dimensions(f)}
+    check(not (all_dims & set(P.STYLE_NEVER)), "任何章型都不会给出词频表两维")
+    check(len(P.style_dimensions("埋伏笔")) <= 6, "单章维度封顶 6，不无限膨胀")
+
+    # --- 边界
+    check(P.style_card("") == "", "空文风返回空串")
+    check(P.style_card("## 随便一节\n内容X") == "", "一节都对不上时返回空串（由调用方退回全文）")
+
+    # --- 真样本：卡片必须比原文小，且按章型有差异
+    d = Path(__file__).resolve().parent / "fixtures" / "distill-sample"
+    f = d / "文风档案.md"
+    if f.exists():
+        raw = f.read_text(encoding="utf-8")
+        c1 = P.style_card(raw, "爽点释放")
+        c2 = P.style_card(raw, "过渡铺垫")
+        check(len(c1) < len(raw) * 0.45, f"真样本上压到 45% 以下（{len(raw)} → {len(c1)}）")
+        check("爽点与钩子手法" in c1 and "爽点与钩子手法" not in c2, "真样本上章型差异生效")
+    else:
+        print("    ⏭  真样本缺失，跳过压缩率检查")
+
+
 # ---------------------------------------------------------------- 5. 真目录
 def test_build_parts_real() -> None:
     print("【5】真蒸馏目录（端到端验证-前6章）")
@@ -174,6 +271,7 @@ def main() -> int:
     test_pick_sections()
     test_outline_skeleton()
     test_style_prompt()
+    test_style_card()
     test_build_parts_real()
     test_degradation()
     print("=" * 60)

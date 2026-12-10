@@ -32,9 +32,18 @@ from .. import prompt_store as prompts
 from . import style_stats
 
 _CHAPTER_RE = re.compile(
-    r"(?m)^(?:\s*#{1,3}\s*)?(?:第\s*[一二三四五六七八九十百千0-9]+\s*[章卷部篇集回]|"
-    r"Chapter\s*\d+|CHAPTER\s*\d+|第\d+章)\b"
+    r"(?m)^[ \t]*(?:#{1,3}[ \t]*)?(?:第\s*[一二三四五六七八九十百千0-9]+\s*[章卷部篇集回]|"
+    r"Chapter\s*\d+|CHAPTER\s*\d+)"
 )
+# ★ 末尾原来有个 `\b`，2026-12-09 删掉（踩过，代价很大）：
+#   `\b` 是「\w 与 \W 之间」的边界，而中文在 Python 正则里也算 \w。
+#   「第1章氦闪」里「章」和「氦」两个 \w 相邻 → 没有边界 → **匹配失败**。
+#   实测《灾变时代：我能点亮科技树》（233 万字、722 章）：
+#       书里 722 个「第N章」行 → 现正则只认出 51 个（只有标题以引号/空格开头的那批）。
+#   剩下 671 章全部粘成一块，最大的块 69 万字，模型抽不动，
+#   表现是「跑了十几分钟进度还是 0 块」，用户以为卡死。
+#   去掉 \b 后 722 个全认出。`^` 已锚行首，误匹配风险很低。
+# 另外：`第\d+章` 那个分支是多余的（[0-9] 已覆盖），一并去掉。
 
 # 网文 txt 常见的第二种章节格式：「1.标题」「12、标题」（数字 + 点/顿号 + 短标题）。
 # 2026-12-06 加：拿《我加载了恋爱游戏》实测，358 章全是这个格式，
@@ -94,6 +103,33 @@ def _loads_loose(raw: str) -> Any:
     raise ValueError("模型输出不是合法 JSON")
 
 
+_MAX_CHUNK_CHARS = 15000
+
+
+def _split_oversized(marker: str, body: str) -> list[tuple[str, str]]:
+    """单块超过上限就再切成几块。
+
+    ★ 为什么需要（2026-12-09 加）：章节正则一旦漏识别（格式不认识、`\\b` 那种坑），
+    几十万字会粘成一块 —— 实测出现过 69 万字一块。这种块模型抽不动，
+    表现不是报错，而是**十几分钟进度一直是 0**，用户只会以为卡死了。
+    有这一层兜底，就算正则再漏，块也不会大过 1.5 万字。
+
+    1.5 万字 ≈ 1.5 万 token 输入，加上输出留足余量，主流 32K 模型吃得下。
+    """
+    if len(body) <= _MAX_CHUNK_CHARS:
+        return [(marker, body)]
+    size, overlap = 6000, 500
+    step = size - overlap
+    out: list[tuple[str, str]] = []
+    for i in range(0, len(body), step):
+        seg = body[i: i + size].strip()
+        if seg:
+            out.append((f"{marker}·{i // step + 1}", seg))
+        if i + size >= len(body):
+            break
+    return out
+
+
 def _split_chapters(text: str) -> list[tuple[str, str]]:
     """返回 [(marker, content), ...]。优先按章切，否则滑窗。"""
     matches = list(_CHAPTER_RE.finditer(text))
@@ -107,7 +143,7 @@ def _split_chapters(text: str) -> list[tuple[str, str]]:
             marker = text[m.start(): m.start() + 24].strip().splitlines()[0][:24]
             body = text[start:end].strip()
             if body:
-                out.append((marker, body))
+                out.extend(_split_oversized(marker, body))   # 超大章再切，别让一块上几十万字
         return out
     # 滑窗：6000 字一块，500 字重叠。
     # 注意 step 必须是 size - overlap —— 旧版写成 step == size，overlap 声明后
@@ -568,27 +604,40 @@ class DistillJob:
         人物卡和情节脉络是给**人**看的全量清单，几百上千条。直接塞进总纲提示词
         有两个问题：一是可能超出上下文，二是模型会被边角料带偏，写出一份「什么都有
         但什么都没说清」的总纲。所以这里按「戏份」排序后截断。
+
+        ★ 情节段必须按章抽样（2026-12-10 修，代价是两份产物）：
+          原来取前 500 个节点、每条还带「涉及人物 + 对主线的意义」，实测一本 100 章的书
+          情节段就有 4.2 万字，三段合计 **5.9 万字（约 3.9 万 token）**。
+          结果是总纲的两次调用**全部超时/超限失败**，`_run_digest` 只是发个 warn 就跳过，
+          任务照样标「完成」——用户拿到九份产物，唯独缺了最值钱的总纲（换皮指南在里面）。
+          改成同一章最多留 2 条、significance 截到 40 字，输入降到 2 万字出头。
         """
         # 人物按「关键言行条数 + 特征条数」排，戏份重的在前
         chars = sorted(
             self.state.characters.values(),
             key=lambda c: (len(c.get("events") or []) + len(c.get("traits") or [])),
             reverse=True,
-        )[:60]
+        )[:50]
         char_lines = []
         for c in chars:
-            traits = "、".join((c.get("traits") or [])[:6]) or "—"
-            evs = "；".join((c.get("events") or [])[:5]) or "—"
+            traits = "、".join((c.get("traits") or [])[:5]) or "—"
+            evs = "；".join((c.get("events") or [])[:4]) or "—"
             char_lines.append(f"- {c.get('name','')}（{c.get('role','') or '身份未明'}）"
                               f"｜特征：{traits}｜关键言行：{evs}")
-        world_lines = [f"- {w}" for w in self.state.world[:200]] or ["（无）"]
-        ev_lines = []
-        for e in self.state.events[:500]:
-            who = "、".join(e.get("characters") or [])
+        world_lines = [f"- {w}" for w in self.state.world[:150]] or ["（无）"]
+
+        # 情节：同一章最多 2 条，只留摘要 + 一句意义
+        per_marker: dict[str, int] = {}
+        ev_lines: list[str] = []
+        for e in self.state.events:
             marker = e.get("marker") or ""
-            ev_lines.append(f"- [{marker}] {e.get('summary','')}"
-                            + (f"（{who}）" if who else "")
-                            + (f" → {e.get('significance','')}" if e.get("significance") else ""))
+            if per_marker.get(marker, 0) >= 2:
+                continue
+            per_marker[marker] = per_marker.get(marker, 0) + 1
+            sig = (e.get("significance") or "").strip()[:40]
+            ev_lines.append(f"- [{marker}] {e.get('summary','')}" + (f" → {sig}" if sig else ""))
+            if len(ev_lines) >= 240:
+                break
         return ("\n".join(char_lines) or "（无）",
                 "\n".join(world_lines),
                 "\n".join(ev_lines) or "（无）")

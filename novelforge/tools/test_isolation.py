@@ -37,7 +37,8 @@ REAL_SRC = _FIXTURE if _FIXTURE.exists() else Path.home() / "Desktop/novelforge/
 
 # A 书素材里的独有标记（真书原文，B 书绝不该出现）
 MARK_PERSON = "渡边彻"
-MARK_STYLE = "长句（≥50 字）占比不得超过"
+MARK_STYLE = "长句（≥50 字）占比不得超过"        # 素材块原文里的句子（查「挂上了没有」）
+MARK_CARD = "对白占比≥"                          # 压成文风卡之后的标记（查「进提示词了没有」）
 MARK_SKIN = "不能动的内核"
 
 
@@ -54,9 +55,14 @@ class FakeLLM:
     def __init__(self, reply: str = "假正文。" * 50):
         self.reply = reply
         self.prompts: list[str] = []
+        # 按环节名分开存：原来只存合集，断言「文风进了提示词」时
+        # 分不清是主笔还是润色，等于只验了一半。
+        self.by_role: dict[str, list[str]] = {}
 
     async def chat_stream(self, cfg, messages, role=None, **kw):
-        self.prompts.append("\n".join(m.get("content", "") for m in messages))
+        text = "\n".join(m.get("content", "") for m in messages)
+        self.prompts.append(text)
+        self.by_role.setdefault(role or "", []).append(text)
         yield self.reply
 
     async def close(self):
@@ -64,6 +70,9 @@ class FakeLLM:
 
     def last(self) -> str:
         return self.prompts[-1] if self.prompts else ""
+
+    def role_text(self, role: str) -> str:
+        return "\n\n".join(self.by_role.get(role) or [])
 
     def all_text(self) -> str:
         return "\n\n".join(self.prompts)
@@ -188,12 +197,11 @@ async def test_prompt_isolation(a: NovelWorkflow, b: NovelWorkflow) -> None:
     check("参考素材 · 人物块" in co, "A 的细纲环节吃到了人物块（防串名）")
 
     await a.step_chapter(1)
-    w = fake_a.prompts[-1] if fake_a.prompts else ""
-    # 主笔的提示词在 step_chapter 里；润色/记忆也有各自的提示词
-    writer_prompts = [p for p in fake_a.prompts if "假正文" not in p]
-    all_a = fake_a.all_text()
-    check(MARK_STYLE in all_a, "A 的正文环节吃到了文风硬约束（主笔/润色其中之一）")
-    check(writer_prompts, "抓到了正文阶段的提示词")
+    # 主笔和润色**分别**验：原来只看合集，等于「其中一份进了就算过」，
+    # 另一半悄悄丢了也发现不了。
+    check(MARK_CARD in fake_a.role_text("writer"), "主笔的提示词里吃到了文风卡")
+    check(MARK_CARD in fake_a.role_text("polisher"), "润色的提示词里也吃到了文风卡")
+    check([p for p in fake_a.prompts if "假正文" not in p], "抓到了正文阶段的提示词")
 
     # --- 反过来：给 B 挂上文风后，A 的素材不能被顶掉
     MAT.mount(b.output_dir, REAL_SRC, keys=["style"], title="另一本")
