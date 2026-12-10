@@ -302,6 +302,9 @@ let reviewKey = "";            // 当前审核框的标识，用于避免重建�
 let pendingChapterEdits = {};  // 手工改过的章节，审核通过时一并提交
 let lastFeedback = "";         // 上一轮提的修改意见：重写后面板会重建，留在框里方便连着微调
 let currentChapter = null;
+let adaptPollTimer = null;
+let adaptPollVersion = 0;
+let adaptBusy = false;
 let chapterRequest = 0;
 let chapterDirty = false;
 let readerTab = "preview";
@@ -475,7 +478,7 @@ function setView(mode) {
   $("source-card").style.display = running || started ? "none" : "";
   $("adapt-card").style.display = running || started ? "none" : "";
   document.querySelectorAll("#setup-card input, #setup-card select, #setup-card textarea").forEach((el) => { el.disabled = !!started; });
-  $("start").disabled = !!started;
+  $("start").disabled = !!started || adaptBusy;
   card.style.display = running ? "none" : "";
   bar.style.display = running ? "" : "none";
   grid.classList.toggle("single", running);
@@ -1028,7 +1031,7 @@ function applyFullState(d) {
     }
   }
   $("cancel").disabled = d.status !== "running" && !d.status.startsWith("awaiting_");
-  $("start").disabled = !!d.current_step || d.status === "running" || d.status === "done";
+  $("start").disabled = adaptBusy || !!d.current_step || d.status === "running" || d.status === "done";
   if (!runStart) { runStart = Date.now(); baseChapters = d.chapters_count || 0; }
   renderStage(); renderReview(); renderDownload(); renderTiming(); renderRecovery();
   if (state.status === "done") { buf.flushNow(); $("cancel").disabled = true; loadHistory(); }
@@ -1435,41 +1438,75 @@ function renderAdaptPlan(plan) {
   if (miss.length) $("adapt-msg").textContent = "注意：方案少了 " + miss.join("、") + "，其余部分可用。";
 }
 
+
+function setAdaptBusy(busy) {
+  adaptBusy = busy;
+  $("adapt-run").disabled = busy;
+  $("adapt-run").textContent = busy ? "正在生成新书方案…" : "🧬 生成新书方案";
+  $("adapt-apply").disabled = busy;
+  $("source-mount").disabled = busy || !sourceParts.length;
+  $("source-clear").disabled = busy;
+  $("start").disabled = busy || !!(state && state.current_step);
+}
+
+async function watchAdapt(id, version) {
+  if (version !== adaptPollVersion || preparedId !== id) return;
+  try {
+    const r = await API.get(`/api/workflows/${id}/adapt`);
+    if (version !== adaptPollVersion || preparedId !== id) return;
+    setAdaptBusy(!!r.running);
+    if (r.running) {
+      const started = r.task && r.task.started_at ? Date.parse(r.task.started_at) : Date.now();
+      $("adapt-msg").textContent = `${r.phase || "正在生成方案"} · 已运行 ${fmtDur(Date.now() - started)}。可以切换页面，返回后会继续显示进度。`;
+      adaptPollTimer = setTimeout(() => watchAdapt(id, version), 1500);
+      return;
+    }
+    const job = r.task || {};
+    if (r.plan) {
+      renderAdaptPlan(r.plan);
+      if (r.plan.opinions && !$("adapt-opinions").value.trim()) $("adapt-opinions").value = r.plan.opinions;
+    }
+    if (job.status === "error" || job.status === "interrupted") {
+      $("adapt-msg").textContent = "方案生成未完成：" + (job.error || "请重新生成")
+        + (r.plan ? "。下方保留了上一次的方案。" : "");
+    } else if (r.plan) {
+      $("adapt-msg").textContent = r.plan.applied
+        ? "这是已采用的方案，可以核对或重新生成。"
+        : "方案已生成，核对后点击「用这套方案开写」。";
+      if ((r.plan.missing_sections || []).length) $("adapt-msg").textContent += "尚缺：" + r.plan.missing_sections.join("、");
+    }
+  } catch (e) {
+    if (version !== adaptPollVersion || preparedId !== id) return;
+    $("adapt-msg").textContent = "暂时读取不到任务状态，正在重新连接…";
+    adaptPollTimer = setTimeout(() => watchAdapt(id, version), 3000);
+  }
+}
+
 async function doAdapt() {
+  if (adaptBusy) return;
   const opinions = $("adapt-opinions").value.trim();
   if (!opinions) { toast("先写下你想怎么改，一句话也行", true); $("adapt-opinions").focus(); return; }
   if (!Object.keys(sourceMounted).length) {
-    toast("先在上面「① 取材」里挂素材，不然没有可改的东西", true); return;
+    toast("先在上面「① 取材」里挂素材", true); return;
   }
-  const btn = $("adapt-run");
-  btn.disabled = true; btn.textContent = "正在改编…（要调三次模型，慢一点）";
-  $("adapt-msg").textContent = "第 1/3 步：出方案…";
+  setAdaptBusy(true);
+  $("adapt-msg").textContent = "正在提交方案任务…";
   saveSetupDraft();
-  const started = Date.now();
-  const tick = setInterval(async () => {
-    if (!preparedId) return;
-    try {
-      const r = await API.get(`/api/workflows/${preparedId}/adapt`);
-      if (r.running) $("adapt-msg").textContent = `${r.phase || "正在改编…"} · 已等待 ${fmtDur(Date.now() - started)}`;
-    } catch (e) {}
-  }, 2000);
+  let id = "";
   try {
-    const id = await ensureProject();
-    flushSetupDraft();   // 先落盘：哪怕后面网关超时，意见也不会跟着没
-    const r = await API.post(`/api/workflows/${id}/adapt`, {
-      opinions,
+    id = await ensureProject();
+    await flushSetupDraft();
+    await API.post(`/api/workflows/${id}/adapt`, {
+      background: true, opinions,
       chapters: Number($("adapt-chapters").value) || 0,
       words_per_chapter: Number($("adapt-wpc").value) || 0,
     });
-    renderAdaptPlan(r.plan);
-    $("adapt-msg").textContent = "方案好了。核对下面的改动清单，没问题就点「用这套方案开写」。";
-    toast("改编方案已生成");
+    clearTimeout(adaptPollTimer);
+    await watchAdapt(id, ++adaptPollVersion);
   } catch (e) {
-    $("adapt-msg").textContent = "改编失败：" + e.message;
-    toast("改编失败：" + e.message, true);
-  } finally {
-    clearInterval(tick);
-    btn.disabled = false; btn.textContent = "🧬 生成新书方案";
+    $("adapt-msg").textContent = "提交未确认：" + e.message + "。正在核对后台任务…";
+    setAdaptBusy(false);
+    if (id) { clearTimeout(adaptPollTimer); watchAdapt(id, ++adaptPollVersion); }
   }
 }
 
@@ -1522,6 +1559,7 @@ async function doApplyPlan() {
 }
 
 function resetSourceUI() {
+  clearTimeout(adaptPollTimer); adaptPollVersion++; setAdaptBusy(false);
   preparedId = ""; sourceParts = []; sourceMounted = {}; adaptPlan = null;
   $("source-state").textContent = "还没挂素材";
   $("source-blocks").innerHTML = ""; $("source-mount").disabled = true;
@@ -1540,20 +1578,9 @@ $("source-clear").onclick = doClearMaterial;
 // 方案明明躺在 <项目>/改编/ 里，界面上却只剩一张空表，「用这套方案开写」
 // 那个按钮跟着面板一起消失，用户只能再花三次模型调用重跑一遍。
 async function loadSavedPlan() {
-  if (!preparedId) return;
-  try {
-    const r = await API.get(`/api/workflows/${preparedId}/adapt`);
-    if (!r || !r.plan) return;
-    renderAdaptPlan(r.plan);
-    if (r.plan.opinions && !$("adapt-opinions").value.trim()) {
-      $("adapt-opinions").value = r.plan.opinions;   // 方便在原话上继续微调
-    }
-    if (!r.plan.missing_sections || !r.plan.missing_sections.length) {
-      $("adapt-msg").textContent = r.plan.applied
-        ? "这是上次已落地的方案（素材已经换成新书的了）。想再改一次就重新生成。"
-        : "这是上次生成的方案，核对无误就点「用这套方案开写」。";
-    }
-  } catch (e) { /* 没方案 / 项目已被删：安静跳过，不打扰 */ }
+  clearTimeout(adaptPollTimer);
+  const version = ++adaptPollVersion;
+  if (preparedId) await watchAdapt(preparedId, version);
 }
 
 // 草稿存两处：localStorage（快）+ 服务端 draft.json（稳）。
@@ -1576,7 +1603,7 @@ function flushSetupDraft() {
   // 点「生成方案」「开始创作」这种关键动作前，立刻落一次盘，不等 600ms 防抖
   if (!draftReady || !preparedId) return;
   clearTimeout(draftTimer);
-  API.post(`/api/workflows/${preparedId}/draft`, draftSnapshot()).catch(() => {});
+  return API.post(`/api/workflows/${preparedId}/draft`, draftSnapshot());
 }
 
 function clearSetupDraft() {

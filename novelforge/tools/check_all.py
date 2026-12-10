@@ -64,6 +64,8 @@ STEPS = [
     ("改编环节测试", [PY, str(TOOLS / "test_adapt.py")]),
     ("蒸馏→创作接线测试（含 HTTP 层）", [PY, str(TOOLS / "test_bridge.py")]),
     ("实体去重测试（请求体积不随历史增长）", [PY, str(TOOLS / "test_dedupe.py")]),
+    ("合并截断与同批去重回归", [PY, str(TOOLS / "test_merge_regressions.py")]),
+    ("改编后台任务与状态恢复", [PY, str(TOOLS / "test_adapt_jobs.py")]),
     ("前端页面脚本自检", [NODE, str(TOOLS / "check_pages.js")]),
 ]
 

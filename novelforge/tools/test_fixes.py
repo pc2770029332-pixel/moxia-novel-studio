@@ -934,6 +934,9 @@ async def test_prompts_take_effect() -> None:
                     captured.append((role, json_mode, messages))
                     return '{"matches": [{"id": 0, "candidate": "c0"}]}'
 
+                async def chat_stream(self, cfg, messages, **kwargs):
+                    yield await self.chat(cfg, messages, **kwargs)
+
                 async def close(self):
                     pass
 

@@ -84,11 +84,13 @@ EXTRACT_CONCURRENCY = 6
 #   PLAN_FLOOR      候选的相似度门槛——宁宽勿严，判定交给模型
 #   PLAN_MAX_ITEMS  单次请求最多带几条新增——把**输入**也封顶（旧版输入无上限，
 #                   一批 12 章能抽出一百多条世界观，累积到几十万字）
-PLAN_MAX_ITEMS = 60
+PLAN_MAX_ITEMS = 12
 PLAN_CANDIDATES = 5
 PLAN_FLOOR = 0.45
 MERGE_RETRY_DELAYS = (0, 2, 6)
-MERGE_MAX_TOKENS = 4096
+MERGE_MAX_TOKENS = 8192
+MERGE_SINGLE_TOKENS = 32768
+MERGE_MAX_CHARS = 14000
 
 
 def _loads_loose(raw: str) -> Any:
@@ -404,7 +406,7 @@ class DistillJob:
             ("world", new_world, before_world, "世界观"),
             ("themes", new_themes, before_themes, "主题"),
         ):
-            if not new_items or not pool:
+            if not new_items:
                 continue
             try:
                 await self._dedupe_category(kind, new_items, pool)
@@ -412,90 +414,148 @@ class DistillJob:
                 errors.append(f"{label}：{exc}")
         if errors:
             await self._emit("warn", {"message":
-                "LLM 去重未采用（" + "；".join(errors) + "），已保留确定性合并结果，内容不受影响。"})
+                "部分素材未完成语义去重（" + "；".join(errors) + "），原条目已保留，可能仍有重复。"})
 
     async def _dedupe_category(self, kind: str, new_items: list[str], pool: list[str]) -> None:
-        """对一个类别做候选去重：脚本挑候选 → 模型只回编号 → 脚本执行合并。"""
-        index = dedupe.CandidateIndex(pool)
+        # Include earlier entries of this batch. Snapshot their order so all
+        # references point backwards, which makes merge chains acyclic.
+        failures: list[str] = []
         for start in range(0, len(new_items), PLAN_MAX_ITEMS):
             chunk = new_items[start:start + PLAN_MAX_ITEMS]
-            item_lines: list[str] = []
-            cand_lines: list[str] = []
-            keymap: dict[str, str] = {}      # "c3" -> 候选原文（用于真合并）
-            seq = 0
-            for i, item in enumerate(chunk):
-                hint = self._entry_hint(kind, item)
-                item_lines.append(f"{i}. {item}" + (f"（{hint}）" if hint else ""))
-                picks = index.pick(item, k=PLAN_CANDIDATES, floor=PLAN_FLOOR)
-                if not picks:
-                    # 没有候选也要占一行：模型必须为每个 id 给结果，漏 id 会打乱对齐
-                    cand_lines.append(f"[新增 {i}] {item}\n  （无相似候选，直接填 null）")
-                    continue
-                cand_lines.append(f"[新增 {i}] {item}")
-                for p in picks:
-                    key = f"c{seq}"
-                    seq += 1
-                    keymap[key] = p.text
-                    cand_lines.append(f"  {key}. {p.text}")
-            if not keymap:
-                continue    # 整批都没有候选 → 不可能有重复，这一次不花钱
-            cfg = self._cfg()
-            if not cfg.max_tokens or cfg.max_tokens > MERGE_MAX_TOKENS:
-                # This step returns only numbered decisions. A very large general
-                # distiller token limit can itself make otherwise valid gateways reject it.
-                cfg.max_tokens = MERGE_MAX_TOKENS
-            messages = [
-                {"role": "system", "content": prompts.system("merge", "distill")},
-                {"role": "user", "content": prompts.user("merge", "distill",
-                    n_items=len(chunk),
-                    items="\n".join(item_lines),
-                    candidates="\n".join(cand_lines))},
-            ]
-            last_error: Exception | None = None
-            for attempt, delay in enumerate(MERGE_RETRY_DELAYS):
-                if delay:
-                    await asyncio.sleep(delay)
-                try:
-                    raw = await self.llm.chat(
-                        cfg, messages, json_mode=True, role="distiller")
-                    data = _loads_loose(raw)
-                    rows = data.get("matches") if isinstance(data, dict) else None
-                    if not isinstance(rows, list):
-                        raise ValueError("去重结果不是预期结构（缺 matches 数组）")
-                    self._apply_matches(kind, chunk, keymap, rows)
-                    last_error = None
-                    break
-                except Exception as exc:
-                    last_error = exc
-                    if attempt < len(MERGE_RETRY_DELAYS) - 1:
-                        await self._emit("warn", {"message":
-                            f"{kind} 去重请求失败，第 {attempt + 1} 次后重试：{exc}"})
-            if last_error is not None:
-                raise last_error
+            current = self.state.characters if kind == "characters" else getattr(self.state, kind)
+            earlier = list(dict.fromkeys(pool + new_items[:start]))
+            earlier = [item for item in earlier if item in current]
+            try:
+                await self._dedupe_group(kind, chunk, earlier)
+            except Exception as exc:
+                failures.append(str(exc))
+        if failures:
+            raise ValueError(f"{len(failures)} 组未完成去重，原条目已保留：{failures[0]}")
+
+    async def _dedupe_group(self, kind: str, chunk: list[str], pool: list[str], *, expanded: bool = False) -> None:
+        index = dedupe.CandidateIndex(pool)
+        item_lines: list[str] = []
+        cand_lines: list[str] = []
+        keymap: dict[str, str] = {}
+        allowed: dict[int, set[str]] = {}
+        for i, item in enumerate(chunk):
+            hint = self._entry_hint(kind, item)
+            item_lines.append(f"{i}. {item}" + (f"（{hint}）" if hint else ""))
+            picks = index.pick(item, k=PLAN_CANDIDATES, floor=PLAN_FLOOR,
+                               near_names=kind == "characters")
+            allowed[i] = set()
+            cand_lines.append(f"[新增 {i}] {item}")
+            for pick in picks:
+                key = f"c{len(keymap)}"
+                keymap[key] = pick.text
+                allowed[i].add(key)
+                hint = self._entry_hint(kind, pick.text)
+                cand_lines.append(f"  {key}. {pick.text}" + (f"（{hint}）" if hint else ""))
+            if not picks:
+                cand_lines.append("  （无相似候选，直接填 null）")
+            index.add(item)
+        if not keymap:
+            return
+        messages = [
+            {"role": "system", "content": prompts.system("merge", "distill")},
+            {"role": "user", "content": prompts.user("merge", "distill",
+                n_items=len(chunk), items="\n".join(item_lines),
+                candidates="\n".join(cand_lines))},
+        ]
+        if sum(len(m['content']) for m in messages) > MERGE_MAX_CHARS:
+            if len(chunk) == 1:
+                raise ValueError("单条素材过长，已保留原文供人工核对")
+            await self._split_dedupe_group(kind, chunk, pool)
+            return
+        cfg = self._cfg()
+        # Reasoning tokens share the output budget on the configured model.
+        # A single stubborn decision gets a larger bounded budget once.
+        tokens = MERGE_SINGLE_TOKENS if expanded else MERGE_MAX_TOKENS
+        for endpoint in (cfg, cfg.fallback):
+            if endpoint is not None:
+                endpoint.max_tokens = tokens
+                endpoint.retries = 0
+        for attempt, delay in enumerate(MERGE_RETRY_DELAYS):
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                pieces = []
+                async for delta in self.llm.chat_stream(cfg, messages, json_mode=True, role="distiller"):
+                    pieces.append(delta)
+                data = _loads_loose("".join(pieces))
+                rows = data.get("matches") if isinstance(data, dict) else None
+                self._apply_matches(kind, chunk, keymap, rows, allowed=allowed)
+                return
+            except Exception as exc:
+                size_or_format = isinstance(exc, ValueError) or any(word in str(exc).lower()
+                    for word in ("token", "length", "上限", "没有返回正文", "未返回任何正文"))
+                if size_or_format:
+                    if len(chunk) > 1:
+                        await self._split_dedupe_group(kind, chunk, pool)
+                        return
+                    if not expanded:
+                        await self._dedupe_group(kind, chunk, pool, expanded=True)
+                        return
+                    raise
+                if attempt == len(MERGE_RETRY_DELAYS) - 1:
+                    raise
+                await self._emit("warn", {"message":
+                    f"去重连接失败，稍后重试（{attempt + 1}）：{exc}"})
+
+    async def _split_dedupe_group(self, kind: str, chunk: list[str], pool: list[str]) -> None:
+        middle = len(chunk) // 2
+        await self._emit("progress", {"phase": "合并整合",
+            "message": f"去重请求过长或输出不完整，已将 {len(chunk)} 条拆成两组继续"})
+        errors = []
+        for group in (chunk[:middle], chunk[middle:]):
+            current = self.state.characters if kind == "characters" else getattr(self.state, kind)
+            try:
+                await self._dedupe_group(kind, group, [p for p in pool if p in current])
+            except Exception as exc:
+                errors.append(str(exc))
+            current = self.state.characters if kind == "characters" else getattr(self.state, kind)
+            pool = list(dict.fromkeys(pool + [item for item in group if item in current]))
+        if errors:
+            raise ValueError("；".join(errors))
 
     def _apply_matches(self, kind: str, chunk: list[str], keymap: dict[str, str],
-                       rows: list[Any]) -> None:
-        """执行模型给出的合并决定。填错/超范围/指向自己，一律跳过（不报错）。"""
+                       rows: list[Any], *, allowed: dict[int, set[str]]) -> None:
+        # Validate the whole response before mutating any cards. An ID from
+        # another item's candidate list must never delete an unrelated person.
+        if not isinstance(rows, list) or len(rows) != len(chunk):
+            raise ValueError("去重结果不完整，需为每条素材返回一个判断")
+        decisions: dict[int, str | None] = {}
         for row in rows:
             if not isinstance(row, dict):
+                raise ValueError("去重结果条目格式有误")
+            no, key = row.get("id"), row.get("candidate")
+            if type(no) is not int or no not in allowed or no in decisions:
+                raise ValueError("去重结果编号重复或越界")
+            if "candidate" not in row or (key is not None and
+                    (not isinstance(key, str) or key not in allowed[no])):
+                raise ValueError("去重结果使用了不属于本条素材的候选")
+            decisions[no] = key
+        redirects: dict[str, str] = {}
+        for no in sorted(decisions):
+            key = decisions[no]
+            if key is None:
                 continue
-            try:
-                idx = int(row.get("id"))
-            except (TypeError, ValueError):
-                continue
-            key = str(row.get("candidate") or "").strip()
-            if key not in keymap or not (0 <= idx < len(chunk)):
-                continue
-            src, dst = chunk[idx], keymap[key]
+            src, dst = chunk[no], keymap[key]
+            while dst in redirects:
+                dst = redirects[dst]
             if src == dst:
                 continue
             if kind == "characters":
-                dedupe.merge_character(self.state.characters, keep=dst, drop=src)
+                if dedupe.merge_character(self.state.characters, keep=dst, drop=src):
+                    redirects[src] = dst
             else:
-                current = self.state.world if kind == "world" else self.state.themes
+                current = getattr(self.state, kind)
+                if src not in current or dst not in current:
+                    continue
                 merged = dedupe.merge_text_list(current, keep=dst, drop=src)
-                if merged is not current:
-                    setattr(self.state, kind, merged)
+                survivor = dst if dst in merged else src
+                redirects[src if survivor == dst else dst] = survivor
+                setattr(self.state, kind, merged)
 
     def _entry_hint(self, kind: str, item: str) -> str:
         """给模型看的补充信息。人物要带上身份/特征，否则「李云」和「李云飞」
@@ -504,12 +564,15 @@ class DistillJob:
             return ""
         c = self.state.characters.get(item) or {}
         parts: list[str] = []
-        role = (c.get("role") or "").strip()
+        role = str(c.get("role") or "").strip()[:100]
         if role:
             parts.append(f"身份：{role}")
-        traits = "、".join((c.get("traits") or [])[:3])
+        traits = "、".join(str(t) for t in (c.get("traits") or [])[:3])[:200]
         if traits:
             parts.append(f"特征：{traits}")
+        events = "；".join(str(e) for e in (c.get("events") or [])[:2])[:180]
+        if events:
+            parts.append(f"言行：{events}")
         return "｜".join(parts)
 
     # ---------- 终稿 ----------

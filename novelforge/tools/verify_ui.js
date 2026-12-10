@@ -20,13 +20,19 @@ let browser;
 
 const fixture = String.raw`
 import asyncio, json
+from pathlib import Path
 import uvicorn
-from src.creation import engine, adapt
+from src.creation import engine, adapt, material
 from src.distill.engine import DistillJob
 
+adapt_calls = []
 class FakeModel:
     async def chat_stream(self, cfg, messages, *, role="", **kwargs):
         await asyncio.sleep(0.02)
+        if role.startswith("adapt_"):
+            adapt_calls.append(role)
+            (main.config.BASE_DIR / "test-adapt-calls.json").write_text(json.dumps(adapt_calls))
+            await asyncio.sleep(3)
         if role == "chapter_outline":
             yield "\n\n".join(f"## 第 {n} 章\n本章功能：推进主线\n主角寻找线索。" for n in range(1, 13))
         elif role in ("writer", "polisher"):
@@ -52,6 +58,9 @@ async def categories(gender):
 main.market_scan.fetch_categories = categories
 for ident, title, chapter in (("ui-a", "测试作品甲", True), ("ui-b", "测试作品乙", True), ("ui-empty", "空白作品", False)):
     wf = engine.NovelWorkflow(ident, engine.NovelInput.from_dict({"title": title, "total_words": 4000, "machine_review": False}), {"default": {}}, main.config.CREATION_DIR / ident)
+    if not chapter:
+        for key in adapt.REQUIRED_BLOCKS:
+            material.replace_block(wf.output_dir, key, "主角在旧城追查失物。")
     if chapter:
         wf._write("chapters/001-polished.md", "# " + title + "第一章\n\n" + title + "的正文。")
         wf._write("chapters/001-polished.md", "# " + title + "第一章\n\n" + title + "的新正文。")
@@ -165,6 +174,28 @@ async function run() {
   assert.equal(await page.locator("#prev-ch").isDisabled(), true);
   console.log("✅ 书房切换空作品清掉旧正文，首尾翻页按钮状态正确");
 
+  await page.goto(origin + "/create.html?wf=ui-empty");
+  await page.waitForFunction(() => document.querySelector("#source-state").textContent.includes("已挂 3 块"));
+  await page.locator("#adapt-opinions").fill("把旧城改成新城，保留人物关系。");
+  const queued = page.waitForResponse((r) => r.url().endsWith("/ui-empty/adapt") && r.request().method() === "POST");
+  await page.locator("#adapt-run").click();
+  assert.equal((await queued).status(), 202);
+  await page.locator(".nav a[href='/config.html']").click();
+  await page.locator("[data-role='default'][data-field='model']").waitFor();
+  await page.locator(".nav a[href='/create.html']").click();
+  await page.waitForFunction(() => document.querySelector("#adapt-msg").textContent.includes("可以切换页面"));
+  assert.equal(await page.locator("#adapt-run").isDisabled(), true);
+  assert.equal(await page.locator("#start").isDisabled(), true);
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector("#adapt-msg").textContent.includes("方案已生成"), { timeout: 20000 });
+  assert.equal(await page.locator("#adapt-apply").isEnabled(), true);
+  assert.equal(await page.locator("#adapt-result").isVisible(), true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(data, "test-adapt-calls.json"))),
+    ["adapt_plan", "adapt_setting", "adapt_structure"]);
+  console.log("✅ 方案生成中切配置页、返回、刷新后自动恢复，完成后显示结果，三次模型调用各执行一次");
+  await page.locator("#start").click();
+  await page.locator("#new-book").waitFor();
+  await page.locator("#new-book").click();
   await page.goto(origin + "/create.html");
   await page.locator("#title").fill("自动验收新书");
   await page.locator("#adapt-opinions").fill("把城市改为新城");

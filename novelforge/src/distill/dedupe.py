@@ -81,16 +81,26 @@ class CandidateIndex:
     """
 
     def __init__(self, pool: list[str]) -> None:
-        self.pool = list(pool)
-        self._norm = [normalize(x) for x in self.pool]
-        self._bg = [_bigrams(n) for n in self._norm]
+        self.pool: list[str] = []
+        self._norm: list[str] = []
+        self._bg: list[set[str]] = []
+        for text in pool:
+            self.add(text)
 
-    def pick(self, item: str, *, k: int = 5, floor: float = 0.45) -> list[Candidate]:
+    def add(self, text: str) -> None:
+        self.pool.append(text)
+        normalized = normalize(text)
+        self._norm.append(normalized)
+        self._bg.append(_bigrams(normalized))
+
+    def pick(self, item: str, *, k: int = 5, floor: float = 0.45,
+             near_names: bool = False) -> list[Candidate]:
         na = normalize(item)
         if not na:
             return []
         sa = _bigrams(na)
         scored: list[Candidate] = []
+        near: list[Candidate] = []
         for text, nb, sb in zip(self.pool, self._norm, self._bg):
             if not nb:
                 continue
@@ -106,8 +116,24 @@ class CandidateIndex:
             j = len(sa & sb) / len(sa | sb)
             if j >= floor:
                 scored.append(Candidate(text, j))
+            elif near_names and 2 <= min(len(na), len(nb)) and max(len(na), len(nb)) <= 12 and _one_edit(na, nb):
+                near.append(Candidate(text, j))
         scored.sort(key=lambda c: c.score, reverse=True)
-        return scored[:k]
+        near.sort(key=lambda c: c.score, reverse=True)
+        # A typo is only a candidate. The model still has to confirm identity.
+        return scored[:k] + near[:2]
+
+
+def _one_edit(a: str, b: str) -> bool:
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) == 1
+    short, long = (a, b) if len(a) < len(b) else (b, a)
+    for i, (x, y) in enumerate(zip(short, long)):
+        if x != y:
+            return short[i:] == long[i + 1:]
+    return True
 
 
 def _union(base: list, extra: list) -> list:

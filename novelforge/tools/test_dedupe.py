@@ -58,7 +58,7 @@ class FakeLLM:
 
 def make_job(tmp: Path) -> DistillJob:
     settings = {"distiller": {"api_key": "x", "base_url": "https://example.com/v1",
-                              "model": "m", "max_tokens": 4096, "retries": 0}}
+                              "model": "m", "max_tokens": 269980, "retries": 0}}
     return DistillJob("t1", "测试书", "正文", "medium", settings, tmp / "out")
 
 
@@ -213,7 +213,7 @@ def test_retry_and_token_cap() -> None:
     from unittest.mock import AsyncMock, patch
     job, fake = asyncio.run(go())
     check(len(fake.calls) == 2, "瞬时 502 失败后重新调用成功")
-    check(all(tokens <= 4096 for tokens, _ in fake.calls), "高输出配置被限制到合并所需范围")
+    check(all(tokens <= 8192 for tokens, _ in fake.calls), "高输出配置被限制到合并所需范围")
     check("李云飞" not in job.state.characters, "重试成功后合并决定生效")
 
 

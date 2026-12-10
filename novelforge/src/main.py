@@ -1347,6 +1347,7 @@ class AdaptPayload(BaseModel):
 
     opinions 是最高优先级 —— 那是作者原话，不是「建议」。
     """
+    background: bool = False
     opinions: str = ""
     chapters: int = 0
     words_per_chapter: int = 0
@@ -2142,19 +2143,59 @@ def get_distill_parts(job_id: str) -> JSONResponse:
 # ---------------------------------------------------------------- 改编
 @app.get("/api/workflows/{workflow_id}/adapt")
 def get_adapt_plan(workflow_id: str) -> JSONResponse:
-    """读上一次的改编方案（没有就返回 plan: null，不是 404 —— 界面好处理）。"""
     wf = _workflows.get(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
     task = _workflow_operations.get(workflow_id)
+    job = adapt.load_job(wf.output_dir)
+    running = bool(task and not task.done())
+    if job.get("status") == "running" and not running:
+        job.update(status="interrupted", error="服务已重启，方案生成中断，可点击重新生成",
+                   finished_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        adapt.save_job(wf.output_dir, job)
     return JSONResponse({"plan": adapt.load_plan(wf.output_dir),
-                         "running": bool(task and not task.done()),
-                         "phase": getattr(wf, "adapt_phase", "")})
+                         "running": running, "task": job,
+                         "phase": job.get("phase") or getattr(wf, "adapt_phase", "")})
+
+
+async def _generate_adapt(wf, payload: AdaptPayload) -> dict:
+    job = adapt.load_job(wf.output_dir)
+    try:
+        plan = await adapt.run_adapt(wf, payload.opinions,
+            payload.chapters or wf.input.chapters,
+            payload.words_per_chapter or wf.input.words_per_chapter)
+        job.update(status="done", phase="方案已生成", error="",
+                   finished_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        adapt.save_job(wf.output_dir, job)
+        return plan
+    except asyncio.CancelledError:
+        job = adapt.load_job(wf.output_dir)
+        job.update(status="interrupted", error="服务关闭，方案生成中断，可重新生成",
+                   finished_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        adapt.save_job(wf.output_dir, job)
+        raise
+    except Exception as exc:
+        job = adapt.load_job(wf.output_dir)
+        job.update(status="error", error=str(exc), finished_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        adapt.save_job(wf.output_dir, job)
+        raise
+    finally:
+        await wf.llm.close()
+
+
+async def _run_adapt_background(wf, payload: AdaptPayload) -> None:
+    try:
+        await _generate_adapt(wf, payload)
+    except Exception:
+        # Error is persisted and returned by GET /adapt to every browser tab.
+        pass
+    finally:
+        if _workflow_operations.get(wf.id) is asyncio.current_task():
+            _workflow_operations.pop(wf.id, None)
 
 
 @app.post("/api/workflows/{workflow_id}/adapt")
 async def run_adapt(workflow_id: str, payload: AdaptPayload) -> JSONResponse:
-    """把「参考书 + 我的修改意见」变成一份新书方案（不落地，先给人核对）。"""
     wf = _workflows.get(workflow_id)
     if not wf:
         raise HTTPException(status_code=404, detail="工作流不存在")
@@ -2162,17 +2203,25 @@ async def run_adapt(workflow_id: str, payload: AdaptPayload) -> JSONResponse:
         raise HTTPException(status_code=409, detail="改编需要在开始创作之前完成")
     if not payload.opinions.strip():
         raise HTTPException(status_code=400, detail="请先写下你想怎么改（哪怕一句话也行）")
+    _check_workflow_operation(workflow_id)
+    missing = [b["name"] for b in material.status(wf.output_dir)
+               if b["key"] in adapt.REQUIRED_BLOCKS and not b["mounted"]]
+    if missing:
+        raise HTTPException(status_code=400, detail="请先挂载素材：" + "、".join(missing))
+    job = {"id": uuid.uuid4().hex[:12], "status": "running", "phase": "准备生成新书方案",
+           "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "error": "", "finished_at": ""}
+    adapt.save_job(wf.output_dir, job)
+    if payload.background:
+        _workflow_operations[workflow_id] = asyncio.create_task(_run_adapt_background(wf, payload))
+        return JSONResponse({"ok": True, "workflow_id": wf.id, "task": job, "running": True}, status_code=202)
     try:
         async with _workflow_operation(workflow_id):
-            plan = await adapt.run_adapt(
-                wf, payload.opinions,
-                payload.chapters or wf.input.chapters,
-                payload.words_per_chapter or wf.input.words_per_chapter)
+            plan = await _generate_adapt(wf, payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except HTTPException:
         raise
-    except Exception as exc:                      # 网关 / 模型问题
+    except Exception as exc:
         raise HTTPException(status_code=502, detail=f"改编失败：{exc}") from exc
     return JSONResponse({"ok": True, "plan": plan})
 
