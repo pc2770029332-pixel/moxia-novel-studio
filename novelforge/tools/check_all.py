@@ -66,6 +66,9 @@ STEPS = [
     ("实体去重测试（请求体积不随历史增长）", [PY, str(TOOLS / "test_dedupe.py")]),
     ("合并截断与同批去重回归", [PY, str(TOOLS / "test_merge_regressions.py")]),
     ("改编后台任务与状态恢复", [PY, str(TOOLS / "test_adapt_jobs.py")]),
+    ("改编逐环执行与核对（HTTP应用到正文）", [PY, str(TOOLS / "test_adapt_contract.py")]),
+    ("输出预算、截断接续与524恢复", [PY, str(TOOLS / "test_stream_budget.py")]),
+    ("多卷恢复与运行时完整性", [PY, str(TOOLS / "test_runtime.py")]),
     ("前端页面脚本自检", [NODE, str(TOOLS / "check_pages.js")]),
 ]
 

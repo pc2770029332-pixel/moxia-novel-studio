@@ -66,6 +66,8 @@ DEFAULT_SETTINGS: dict[str, dict[str, Any]] = {
         "model": "gpt-4o-mini",
         "temperature": 0.8,
         "max_tokens": 8192,
+        "auto_tokens": True,
+        "reasoning_effort": "auto",
         "timeout": 300,
         "transport": "httpx",
         "impersonate": "chrome124",

@@ -45,7 +45,7 @@ PLAN_SECTIONS = ("故事内核", "主要人物", "世界观")
 STRUCT_SECTIONS = ("主线结构", "核心冲突", "情绪供给清单")
 
 # NovelInput 里允许被改编方案覆盖的字段（白名单，防止模型写脏字段进项目配置）
-INPUT_FIELDS = ("title", "genre", "theme", "premise", "audience", "style", "pov", "taboo")
+INPUT_FIELDS = ("title", "genre", "theme", "premise", "audience", "extra", "style", "pov", "taboo", "reference")
 
 
 def _now() -> str:
@@ -173,7 +173,8 @@ async def _chat(wf, step: str, messages: list[dict], *, tries: int = 3) -> str:
     for i in range(tries):
         try:
             chunks: list[str] = []
-            async for delta in wf.llm.chat_stream(wf._cfg(step), messages, role=step):
+            async for delta in wf.llm.chat_stream(wf._cfg(step), messages, role=step,
+                                                  json_mode=step == "adapt_plan"):
                 chunks.append(delta)
             text = "".join(chunks).strip()
             if not text:
@@ -255,7 +256,7 @@ async def run_adapt(wf, opinions: str, chapters: int, words_per_chapter: int) ->
     await wf._emit("warn", {"message": "方案已出，正在写新书的设定与人物（第 2/3 步）…"})
     plan_text = json.dumps({k: plan.get(k) for k in
                             ("title", "genre", "theme", "premise", "audience", "style",
-                             "pov", "taboo", "chapters", "words_per_chapter", "changes", "cut")},
+                             "pov", "taboo", "chapters", "words_per_chapter", "changes", "cut", "opinions")},
                            ensure_ascii=False, indent=1)
     setting_msg = [
         {"role": "system", "content": prompts.system("adapt_setting", "creation")},
@@ -265,6 +266,8 @@ async def run_adapt(wf, opinions: str, chapters: int, words_per_chapter: int) ->
             cast=material.read_block(wf.output_dir, "cast"),
             skin=material.read_block(wf.output_dir, "skin") or "（本书没有换皮指南，按常识判断）")},
     ]
+    setting_msg.append({"role": "user", "content": "【作者完整原话，优先于原书不可动内核】\n" + opinions
+                       + "\n作者明确撤销的动机和冲突必须重建，不得为保留参考骨架而恢复。"})
     plan["new_setting"], miss1 = await _md_step(wf, "adapt_setting", setting_msg, PLAN_SECTIONS)
 
     _phase(wf, "第 3/3 步，重排主线结构")
@@ -277,6 +280,9 @@ async def run_adapt(wf, opinions: str, chapters: int, words_per_chapter: int) ->
             structure=material.read_block(wf.output_dir, "structure"),
             skin=material.read_block(wf.output_dir, "skin") or "（本书没有换皮指南，按常识判断）")},
     ]
+    struct_msg.append({"role": "user", "content": "【作者完整原话】\n" + opinions
+                       + "\n【本次已经确定的新设定与人物，必须与它一致】\n" + plan["new_setting"]
+                       + "\n不能另定系统数值、人物关系和能力规则。原书结构与这些决定冲突时重排原书结构。"})
     plan["new_structure"], miss2 = await _md_step(wf, "adapt_structure", struct_msg, STRUCT_SECTIONS)
 
     plan["missing_sections"] = miss1 + miss2
@@ -301,6 +307,11 @@ def apply_plan(wf, plan: dict | None = None) -> dict:
     plan = plan or load_plan(wf.output_dir)
     if not plan:
         raise ValueError("还没有改编方案，先生成一次")
+
+    missing = (_missing_sections(plan.get("new_setting") or "", PLAN_SECTIONS)
+               + _missing_sections(plan.get("new_structure") or "", STRUCT_SECTIONS))
+    if missing:
+        raise ValueError("方案尚缺 " + "、".join(missing) + "，请补齐后应用，不能把半份方案当成已落实")
 
     replaced: list[str] = []
     if (plan.get("new_setting") or "").strip():
@@ -346,4 +357,7 @@ def apply_plan(wf, plan: dict | None = None) -> dict:
     plan["applied"] = True
     plan["applied_at"] = _now()
     save_plan(wf.output_dir, plan)
-    return {"replaced": replaced, "filled": filled, "plan": plan}
+    return {"replaced": replaced, "filled": filled, "plan": plan,
+            "contract": {"changes": len(plan.get("changes") or []),
+                         "direct_stages": ["背景", "卷规划", "细纲", "主笔", "润色", "审稿"],
+                         "audit_stages": ["背景", "卷规划", "细纲", "润色"]}}

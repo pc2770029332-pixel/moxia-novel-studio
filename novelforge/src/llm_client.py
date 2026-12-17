@@ -17,8 +17,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any, AsyncIterator
 
 import httpx
@@ -38,7 +39,7 @@ BROWSER_UA = (
 )
 
 # 视为「可重试」的 HTTP 状态；0 表示网络层错误（无响应）
-RETRYABLE_STATUS = frozenset({0, 429, 500, 502, 503, 504})
+RETRYABLE_STATUS = frozenset({0, 408, 429, 500, 502, 503, 504, 520, 522, 524})
 
 # 拉模型列表是轻量 GET，不该沿用创作的 300 秒超时；死域名要能快速报错
 _MODELS_TIMEOUT = 30.0
@@ -115,9 +116,23 @@ class LLMConfig:
     proxy_url: str = ""              # 显式代理；留空则读取环境变量
     retries: int = 2                 # 瞬态失败重试次数
     fallback: "LLMConfig | None" = None  # 备用端点，主端点失败时自动切换
+    auto_tokens: bool = True
+    reasoning_effort: str = "auto"
+    # 仅运行时使用，不写回用户设置。
+    budget_applied: bool = False
+    token_parameter: str = "max_tokens"
+    output_cap: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    def for_task(self, role: str, target_chars: int = 0, span: int = 1) -> "LLMConfig":
+        from .token_budget import recommended_tokens
+        budget = recommended_tokens(role, target_chars, span)
+        return replace(self,
+                       max_tokens=budget if self.auto_tokens and not self.budget_applied else self.max_tokens,
+                       budget_applied=True,
+                       fallback=self.fallback.for_task(role, target_chars, span) if self.fallback else None)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "LLMConfig":
@@ -149,6 +164,8 @@ class LLMConfig:
                 user_agent=str(raw_fb.get("user_agent", "")).strip(),
                 proxy_url=str(raw_fb.get("proxy_url", "") or data.get("proxy_url", "")).strip(),
                 retries=max(0, min(int(raw_fb.get("retries", data.get("retries", 2))), 5)),
+                auto_tokens=raw_fb.get("auto_tokens", data.get("auto_tokens", True)) not in (False, "false", "0", 0),
+                reasoning_effort=str(raw_fb.get("reasoning_effort", data.get("reasoning_effort", "auto"))),
             )
         return cls(
             api_key=str(data.get("api_key", "")).strip(),
@@ -163,6 +180,8 @@ class LLMConfig:
             proxy_url=str(data.get("proxy_url", "")).strip(),
             retries=retries,
             fallback=fallback,
+            auto_tokens=data.get("auto_tokens", True) not in (False, "false", "0", 0),
+            reasoning_effort=str(data.get("reasoning_effort", "auto")),
         )
 
 
@@ -172,6 +191,22 @@ class LLMError(Exception):
 
 class RetryableError(LLMError):
     """瞬态错误，应触发重试 / 备用切换"""
+
+
+class OutputLimitError(LLMError):
+    """已保留正文的输出截断；必须续接，不能将整段再次输出。"""
+
+
+class StreamInterruptedError(LLMError):
+    """已开始输出后的可恢复断流。"""
+
+
+class UpstreamTimeoutError(RetryableError):
+    """Cloudflare/上游读超时；避免同一请求按通用重试策略空等三轮。"""
+
+
+class ContentFilteredError(LLMError):
+    """内容过滤不能当成网络故障重试。"""
 
 
 def _parse_api_error(body: str) -> tuple[str, str, str] | None:
@@ -232,6 +267,11 @@ def _describe_http_error(status: int, headers: dict[str, str], body: str) -> str
     is_html = "text/html" in content_type or text[:1] == "<"
     cf_marks = [k for k in ("cf-ray", "cf-mitigated", "cf-chl-bypass") if k in lower]
 
+    if status in (522, 524):
+        return (f"上游生成超时 [{status}]：网关未及时收到模型响应。"
+                "短连接测试成功仍可能发生长任务超时；这不是网页验证或密钥错误。"
+                "系统会缩小本次输出预算并重试，仍失败时尝试已配置的备用端点。")
+
     biz = _parse_api_error(text)
     if biz:
         msg, code, action = biz
@@ -274,6 +314,7 @@ class LLMClient:
     def __init__(self) -> None:
         self._httpx: dict[str, httpx.AsyncClient] = {}   # proxy_url -> client
         self._curl: dict[Any, Any] = {}   # (impersonate, proxy) -> AsyncSession
+        self._capabilities: dict[tuple[str, str], dict] = {}
 
     # ---------- 请求构造 ----------
     def _endpoint(self, config: LLMConfig) -> str:
@@ -333,7 +374,12 @@ class LLMClient:
             "stream": stream,
         }
         if config.max_tokens > 0:
-            payload["max_tokens"] = config.max_tokens
+            payload[config.token_parameter] = config.max_tokens
+        effort = config.reasoning_effort
+        if effort == "auto":
+            effort = "low" if re.search(r"^(?:gpt-[56](?:[.\-]|$)|o[134](?:[.\-]|$))", config.model, re.I) else ""
+        if effort and effort != "off":
+            payload["reasoning_effort"] = effort
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
         return payload
@@ -524,10 +570,6 @@ class LLMClient:
                 choice = obj["choices"][0]
             except (KeyError, IndexError, TypeError):
                 continue
-            if choice.get("finish_reason") in ("length", "content_filter"):
-                reason = "输出达到 Token 上限，请调高最大 Token 后重试" if choice["finish_reason"] == "length" else "模型过滤了输出内容"
-                results.append(("error", reason))
-                continue
             delta = choice.get("delta") or choice.get("message") or {}
             if not isinstance(delta, dict):
                 continue
@@ -539,7 +581,54 @@ class LLMClient:
                 content = delta.get("text")  # 部分 Anthropic 代理用 text
             if content:
                 results.append(("content", str(content)))
+            # 最后一帧可同时带正文和 finish_reason，先交出正文，不能丢尾句。
+            if choice.get("finish_reason") == "length":
+                results.append(("length", "输出达到本次预算，将尝试续接"))
+            elif choice.get("finish_reason") == "content_filter":
+                results.append(("filtered", "模型过滤了输出内容"))
+            elif choice.get("finish_reason") == "stop":
+                results.append(("stop", ""))
         return results
+
+    @staticmethod
+    def _http_failure(cfg: LLMConfig, status: int, headers: dict, body: str) -> None:
+        """只按端点明确的参数错误协商，不猜模型容量。修改仅限本次请求配置。"""
+        low = body.lower()
+        if status == 400:
+            if "reasoning_effort" in low and cfg.reasoning_effort != "off" and any(
+                    s in low for s in ("unsupported", "not support", "unknown", "not allowed")):
+                cfg.reasoning_effort = "off"
+                raise RetryableError("端点不支持推理强度参数，已自动省略后重试")
+            if "max_tokens" in low and "max_completion_tokens" in low and cfg.token_parameter == "max_tokens":
+                cfg.token_parameter = "max_completion_tokens"
+                raise RetryableError("端点要求 max_completion_tokens，已自动切换")
+            patterns = (
+                r"(?:max_tokens|max_completion_tokens).*?(?:at most|less than or equal to|<=|maximum(?: value)?(?: is| of)?|must be.*?between\s+\d+\s+and)\s*[`'\"]?(\d+)",
+                r"(?:maximum|max) (?:output|completion) tokens?(?: is| of|:)?\s*(\d+)",
+            )
+            for pattern in patterns:
+                hit = re.search(pattern, low)
+                if hit and 128 <= int(hit[1]) < cfg.max_tokens:
+                    cfg.max_tokens = int(hit[1])
+                    cfg.output_cap = int(hit[1])
+                    raise RetryableError(f"端点输出上限为 {cfg.max_tokens} Token，已自动降低本次预算")
+        message = _describe_http_error(status, headers, body)
+        if _is_retryable_status(status):
+            if status in (522, 524) and cfg.auto_tokens:
+                cfg.max_tokens = max(2048, cfg.max_tokens // 2)
+            if status in (522, 524):
+                raise UpstreamTimeoutError(message)
+            raise RetryableError(message)
+        raise LLMError(message)
+
+    @staticmethod
+    def _event(kind: str, text: str) -> None:
+        if kind == "length":
+            raise OutputLimitError(text)
+        if kind == "filtered":
+            raise ContentFilteredError(text)
+        if kind == "error":
+            raise RetryableError(f"上游流中断：{text}")
 
     # ---------- 历史埋点 ----------
     async def _record(self, ok: bool, cfg: LLMConfig, role: str, status: int, latency_ms: float, error: str = "") -> None:
@@ -566,26 +655,36 @@ class LLMClient:
         headers = self._headers(cfg, stream=True)
         url = self._endpoint(cfg)
         saw_content = False
+        saw_finish = False
 
         if cfg.transport == "curl_cffi":
             session = self._curl_session(cfg)
-            resp = await session.request("POST", url, headers=headers, json=payload, stream=True)
+            resp = await session.request("POST", url, headers=headers, json=payload, stream=True, timeout=cfg.timeout)
             try:
                 if resp.status_code != 200:
                     body = (await resp.acontent()).decode("utf-8", errors="ignore")
-                    if _is_retryable_status(resp.status_code):
-                        raise RetryableError(_describe_http_error(resp.status_code, dict(resp.headers), body))
-                    raise LLMError(_describe_http_error(resp.status_code, dict(resp.headers), body))
+                    self._http_failure(cfg, resp.status_code, dict(resp.headers), body)
+                if "application/json" in str(resp.headers.get("content-type", "")):
+                    body = (await resp.acontent()).decode("utf-8", errors="ignore")
+                    events = self._parse_sse_line("data: " + body)
+                    for kind, text in events:
+                        self._event(kind, text)
+                        if kind == "content":
+                            saw_content = True
+                            yield text
+                    if saw_content:
+                        return
                 async for line in self._lines(resp.aiter_content()):
                     for kind, text in self._parse_sse_line(line):
                         if kind == "done":
                             if not saw_content:
                                 raise RetryableError("流式响应没有返回正文，请检查模型与最大 Token 设置")
                             return
-                        if kind == "reasoning":
+                        self._event(kind, text)
+                        if kind == "stop":
+                            saw_finish = True
+                        if kind in ("reasoning", "stop"):
                             continue
-                        if kind == "error":
-                            raise RetryableError(f"上游流中断：{text}")
                         saw_content = True
                         yield text
             finally:
@@ -601,24 +700,34 @@ class LLMClient:
             ) as resp:
                 if resp.status_code != 200:
                     body = (await resp.aread()).decode("utf-8", errors="ignore")
-                    if _is_retryable_status(resp.status_code):
-                        raise RetryableError(_describe_http_error(resp.status_code, dict(resp.headers), body))
-                    raise LLMError(_describe_http_error(resp.status_code, dict(resp.headers), body))
+                    self._http_failure(cfg, resp.status_code, dict(resp.headers), body)
+                if "application/json" in str(resp.headers.get("content-type", "")):
+                    body = (await resp.aread()).decode("utf-8", errors="ignore")
+                    for kind, text in self._parse_sse_line("data: " + body):
+                        self._event(kind, text)
+                        if kind == "content":
+                            saw_content = True
+                            yield text
+                    if saw_content:
+                        return
                 async for line in resp.aiter_lines():
                     for kind, text in self._parse_sse_line(line):
                         if kind == "done":
                             if not saw_content:
                                 raise RetryableError("流式响应没有返回正文，请检查模型与最大 Token 设置")
                             return
-                        if kind == "reasoning":
+                        self._event(kind, text)
+                        if kind == "stop":
+                            saw_finish = True
+                        if kind in ("reasoning", "stop"):
                             continue
-                        if kind == "error":
-                            raise RetryableError(f"上游流中断：{text}")
                         saw_content = True
                         yield text
 
         if not saw_content:
             raise RetryableError("流式响应未返回任何正文（可能 max_tokens 过小、模型名不被支持或网关改写）")
+        if not saw_finish:
+            raise RetryableError("上游连接结束但未发送完成标记，不能将半篇内容当成已完成")
 
     async def _stream_with_retry(
         self, cfg: LLMConfig, messages: list[dict[str, str]], *, json_mode: bool = False
@@ -631,13 +740,17 @@ class LLMClient:
                     yield text
                 return
             except (RetryableError, httpx.HTTPError, asyncio.TimeoutError) as exc:
+                if isinstance(exc, UpstreamTimeoutError):
+                    # 交由 chat_stream 做一次减预算重试，再切换备用端点；
+                    # 不要按通用 retries 在这里重复等待 120 秒。
+                    raise
                 if started:
                     # 已开始输出则保留已生成内容，不再重试 / 切换，避免重复片段
-                    raise LLMError(f"流式输出中断：{_short(str(exc))}") from exc
+                    raise StreamInterruptedError(f"流式输出中断：{_short(str(exc) or type(exc).__name__)}") from exc
                 if attempt < cfg.retries:
                     await asyncio.sleep(min(3.0, 0.4 * (2 ** attempt)))
                     continue
-                raise LLMError(_short(str(exc))) from exc
+                raise LLMError(_short(str(exc) or type(exc).__name__)) from exc
 
     async def _chat_one_shot(self, cfg: LLMConfig, messages: list[dict[str, str]], json_mode: bool) -> str:
         payload = self._payload(cfg, messages, stream=False, json_mode=json_mode)
@@ -701,22 +814,11 @@ class LLMClient:
         json_mode: bool = False,
         role: str = "",
     ) -> str:
-        cfgs = [c for c in (config, getattr(config, "fallback", None)) if isinstance(c, LLMConfig)]
-        if not cfgs:
-            await self._record(False, config, role, 0, 0, "缺少可用的 LLM 配置")
-            raise LLMError("缺少可用的 LLM 配置")
-        t0 = time.monotonic()
-        errors: list[str] = []
-        for cfg in cfgs:
-            try:
-                text = await self._chat_with_retry(cfg, messages, json_mode)
-                await self._record(True, cfg, role, 200, (time.monotonic() - t0) * 1000)
-                return text
-            except LLMError as exc:
-                errors.append(f"{_host(cfg.base_url)} -> {_short(str(exc))}")
-                continue
-        await self._record(False, config, role, 0, (time.monotonic() - t0) * 1000, "; ".join(errors))
-        raise LLMError("所有端点均失败:\n" + "\n".join(errors))
+        # 一句话测试和真正长任务使用同一种流式传输；JSON 在完整返回后再交给调用方。
+        chunks = []
+        async for chunk in self.chat_stream(config, messages, role=role, json_mode=json_mode):
+            chunks.append(chunk)
+        return "".join(chunks)
 
     async def chat_stream(
         self,
@@ -725,27 +827,104 @@ class LLMClient:
         *,
         role: str = "",
         json_mode: bool = False,
+        on_recovery=None,
     ) -> AsyncIterator[str]:
-        cfgs = [c for c in (config, getattr(config, "fallback", None)) if isinstance(c, LLMConfig)]
-        if not cfgs:
-            await self._record(False, config, role, 0, 0, "缺少可用的 LLM 配置")
-            raise LLMError("缺少可用的 LLM 配置")
+        config = config.for_task(role)
+        cfgs = [c for c in (config, config.fallback) if isinstance(c, LLMConfig)]
         t0 = time.monotonic()
         errors: list[str] = []
         for cfg in cfgs:
-            yielded = False
+            capability_key = (self._endpoint(cfg), cfg.model)
+            known = self._capabilities.get(capability_key, {})
+            if known.get("output_cap"):
+                cfg.output_cap = known["output_cap"]
+                cfg.max_tokens = min(cfg.max_tokens, cfg.output_cap)
+            if known.get("token_parameter"):
+                cfg.token_parameter = known["token_parameter"]
+            if known.get("no_reasoning_effort"):
+                cfg.reasoning_effort = "off"
+            emitted = False
+            accumulated = ""
+            request_messages = list(messages)
             try:
-                async for text in self._stream_with_retry(cfg, messages, json_mode=json_mode):
-                    yielded = True
-                    yield text
-                if role == "test":
-                    await self._record(True, cfg, role, 200, (time.monotonic() - t0) * 1000)
-                return
-            except LLMError as exc:
-                if yielded:
+                for recovery in range(4):
+                    segment = ""
+                    pending = ""
+                    # 续写起头先缓冲，剥掉模型重复的上段结尾（最多 512 字符）。
+                    prefix_checked = not accumulated or json_mode
+                    try:
+                        async for text in self._stream_with_retry(cfg, request_messages, json_mode=json_mode):
+                            segment += text
+                            if json_mode:
+                                continue
+                            if not prefix_checked:
+                                pending += text
+                                if len(pending) < 512:
+                                    continue
+                                overlap = self._overlap(accumulated, pending)
+                                text = pending[overlap:]
+                                pending = ""
+                                prefix_checked = True
+                            accumulated += text
+                            if text:
+                                emitted = True
+                                yield text
+                        if json_mode:
+                            # 绝不把截断的 JSON 与重试的 JSON 串在一起。
+                            json.loads(segment)
+                            emitted = True
+                            yield segment
+                        elif pending:
+                            text = pending[self._overlap(accumulated, pending):]
+                            accumulated += text
+                            if text:
+                                emitted = True
+                                yield text
+                        await self._record(True, cfg, role, 200, (time.monotonic() - t0) * 1000)
+                        self._capabilities[capability_key] = {
+                            "output_cap": cfg.output_cap, "token_parameter": cfg.token_parameter,
+                            "no_reasoning_effort": cfg.reasoning_effort == "off"}
+                        return
+                    except (OutputLimitError, StreamInterruptedError, UpstreamTimeoutError) as exc:
+                        if pending:
+                            text = pending[self._overlap(accumulated, pending):]
+                            accumulated += text
+                            pending = ""
+                            if text and not json_mode:
+                                emitted = True
+                                yield text
+                        if isinstance(exc, UpstreamTimeoutError) and recovery >= 1:
+                            raise LLMError(f"上游连续超时，已降低本次输出预算至 {cfg.max_tokens} Token；"
+                                           "请稍后重试或配置备用端点。") from exc
+                        if recovery == 3:
+                            raise LLMError(f"自动接续已尝试三次仍未完成，已有内容已保留：{exc}") from exc
+                        if isinstance(exc, OutputLimitError) and cfg.auto_tokens:
+                            cfg.max_tokens = min(cfg.output_cap or 49152, max(4096, cfg.max_tokens * 2))
+                        if json_mode:
+                            request_messages = list(messages)
+                        elif accumulated:
+                            request_messages = list(messages) + [
+                                {"role": "assistant", "content": accumulated},
+                                {"role": "user", "content": "上次响应因输出上限或网络中断停止。请从最后一句的断点继续，只输出尚未写完的内容。不要重复任何已写文字，不要重写开头、解释中断或重新列已完成的小节；完成原任务后正常结束。"},
+                            ]
+                        elif isinstance(exc, OutputLimitError) and not cfg.auto_tokens:
+                            raise LLMError("手动输出预算全部用于推理，未返回正文。请开启自动输出预算或提高上限。") from exc
+                        if on_recovery:
+                            await on_recovery({"role": role, "attempt": recovery + 1,
+                                               "reason": str(exc), "max_tokens": cfg.max_tokens,
+                                               "retained_chars": len(accumulated)})
+                raise LLMError("生成未完成")
+            except (LLMError, json.JSONDecodeError) as exc:
+                if emitted:
                     await self._record(False, cfg, role, 0, (time.monotonic() - t0) * 1000, str(exc))
-                    raise
-                errors.append(f"{_host(cfg.base_url)} -> {_short(str(exc))}")
-                continue
+                    raise LLMError(str(exc)) from exc
+                errors.append(f"{_host(cfg.base_url)} -> {_short(str(exc) or type(exc).__name__, 600)}")
         await self._record(False, config, role, 0, (time.monotonic() - t0) * 1000, "; ".join(errors))
         raise LLMError("所有端点均失败:\n" + "\n".join(errors))
+
+    @staticmethod
+    def _overlap(previous: str, continuation: str) -> int:
+        for size in range(min(512, len(previous), len(continuation)), 7, -1):
+            if previous.endswith(continuation[:size]):
+                return size
+        return 0

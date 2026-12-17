@@ -1549,7 +1549,7 @@ async function doApplyPlan() {
     saveSetupDraft();
     await refreshMounted();
     const n = (r.replaced || []).length;
-    $("adapt-msg").textContent = `已落地 ${n} 块素材，表也填好了。往下核对一遍，点「开始全流程创作」。`;
+    $("adapt-msg").textContent = `已应用 ${n} 块新书素材和 ${(r.contract || {}).changes || 0} 条改编决定，小说信息表已填好。作者原话与改动会直接交给背景、卷规划、细纲、主笔和润色；背景、卷规划、细纲与润色会逐条核对。核对下方信息后可开始创作。`;
     toast("方案已落地");
   } catch (e) {
     toast("落地失败：" + e.message, true);

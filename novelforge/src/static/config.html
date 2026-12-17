@@ -47,6 +47,8 @@
       <span id="default-msg" class="hint"></span>
     </div>
     <p class="hint" id="default-warn" style="margin:8px 0 0"></p>
+    <div class="hint" id="token-guide" style="margin-top:10px"></div>
+    <button class="btn sm" id="test-writing" style="margin-top:8px">✍️ 测试长输入与试写（会使用额度）</button>
   </div>
 
   <div id="roles"></div>
@@ -66,6 +68,7 @@
 <script>
 let ROLE_ORDER = ["background", "outline", "chapter_outline", "writer", "polisher", "continuity", "archiver", "distiller", "reviewer"];
 let SETTINGS = {};
+let TOKEN_BUDGETS = {};
 const LABELS = {
   default: "默认", background: "🌍 背景设计", outline: "🗺️ 卷规划", chapter_outline: "📑 章节细纲",
   writer: "✒️ 主笔创作", polisher: "✨ 润色修改", continuity: "🔗 连续性记忆", archiver: "📦 自动归档", distiller: "📚 知识蒸馏", reviewer: "🔍 机器审稿",
@@ -101,6 +104,12 @@ function fieldHtml(role, name, label, type = "text") {
   const origAttr = (role !== "default")
     ? ` data-orig="${esc(String(inheritedVal(role, name)))}" data-inh="${inherited ? "1" : "0"}"` : "";
   const badge = badgeHtml(role, inherited);
+  if (name === "auto_tokens" || name === "reasoning_effort") {
+    const choices = name === "auto_tokens"
+      ? [["true", "自动按任务分配（推荐）"], ["false", "手动填写输出上限"]]
+      : [["auto", "自动：支持的推理模型用低强度"], ["off", "不发送此参数"], ["low", "低"], ["medium", "中"], ["high", "高"]];
+    return `<div><label>${label} ${badge}</label><select data-role="${role}" data-field="${name}"${origAttr}>${choices.map(([v,t]) => `<option value="${v}" ${shown === v ? "selected" : ""}>${t}</option>`).join("")}</select></div>`;
+  }
   // 模型这一栏额外挂「取模型」：直接问端点要 /models，省得手打模型名打错一个字母
   const tools = (name === "model") ? `<div class="field-tools">
       <button type="button" class="btn sm" data-models="${role}" title="向当前端点请求 GET /models，列出可用模型">⬇️ 取模型</button>
@@ -157,13 +166,16 @@ function roleCard(role) {
       ${fieldHtml(role, "base_url", "Base URL", "text")}
       ${fieldHtml(role, "model", "模型", "text")}
       ${fieldHtml(role, "temperature", "温度", "number")}
-      ${fieldHtml(role, "max_tokens", "最大Token", "number")}
+      ${fieldHtml(role, "auto_tokens", "输出预算", "select")}
+      ${fieldHtml(role, "max_tokens", "手动输出上限（Token，仅手动模式生效）", "number")}
+      ${fieldHtml(role, "reasoning_effort", "推理强度", "select")}
       ${fieldHtml(role, "transport", "传输层", "select")}
       ${fbField(role, "fb_base_url", "备用端点 Base URL（可选）", "base_url")}
       ${fbField(role, "fb_api_key", "备用端点 API Key（可选）", "api_key")}
       ${fbField(role, "fb_model", "备用端点模型（可选）", "model")}
     </div>
     ${FB_HINT}
+    <p class="hint">自动模式本环起始预算：${TOKEN_BUDGETS[role] || 8192} Token；细纲随批次章数、正文随目标字数调整。达到上限会接续，端点明确声明的上限会被尊重。</p>
     <div class="row" style="margin-top:10px">
       <button class="btn sm" data-test="${role}">🔌 测试此角色连接</button>
       <button class="btn sm" data-detect="${role}" title="拉模型列表 + 发一句话真跑，一次性核对这行的实际配置">🧪 检测此角色</button>
@@ -188,6 +200,7 @@ function readForm() {
     out[role] = out[role] || {};
     let v = raw;
     if (key === "temperature" || key === "max_tokens" || key === "retries") v = v === "" ? "" : Number(v);
+    if (key === "auto_tokens") v = raw !== "false";
     out[role][key] = v;
   });
   // 组装 fallback
@@ -265,6 +278,8 @@ async function applyProvider() {
     });
     if (p.temperature !== undefined && p.temperature !== null) SETTINGS.default.temperature = p.temperature;
     if (p.max_tokens !== undefined && p.max_tokens !== null) SETTINGS.default.max_tokens = p.max_tokens;
+    if (p.auto_tokens !== undefined) SETTINGS.default.auto_tokens = p.auto_tokens;
+    if (p.reasoning_effort !== undefined) SETTINGS.default.reasoning_effort = p.reasoning_effort;
     renderDefault();
     $("provider-msg").textContent = `已填入「${p.label}」，点「💾 保存配置」才会生效`;
     toast(`已填入 ${p.label}，记得保存`);
@@ -287,6 +302,7 @@ async function saveDefaultOnly() {
     const key = el.dataset.field, raw = String(el.value ?? "").trim();
     let v = raw;
     if (key === "temperature" || key === "max_tokens" || key === "retries") v = raw === "" ? "" : Number(raw);
+    if (key === "auto_tokens") v = raw !== "false";
     cfg[key] = v;
   });
   const fb = {};
@@ -336,7 +352,7 @@ async function testRole(role) {
   let msg = "";
   try {
     const r = await API.post("/api/test-connection", { config: cfg, role });
-    msg = `${name} 连接成功（${r.latency_ms}ms）`;
+    msg = `${name} 一句话连接成功（${r.latency_ms}ms），长任务请用试写测试`;
   } catch (e) {
     msg = `${name} 连接失败：${e.message}`;
     loadConn();
@@ -381,11 +397,14 @@ function saveModelCache(key, data) {
 // Key 是掩码的也没关系，服务端会拿保存过的真 Key 还原。
 function roleCfg(role) {
   return {
+    model: effectiveVal(role, "model"),
     base_url: effectiveVal(role, "base_url"),
     api_key: effectiveVal(role, "api_key"),
     transport: effectiveVal(role, "transport") || "httpx",
     temperature: effectiveVal(role, "temperature"),
     max_tokens: effectiveVal(role, "max_tokens"),
+    auto_tokens: effectiveVal(role, "auto_tokens"),
+    reasoning_effort: effectiveVal(role, "reasoning_effort"),
   };
 }
 
@@ -556,7 +575,9 @@ function renderDefault() {
     fieldHtml("default", "base_url", "Base URL", "text") +
     fieldHtml("default", "model", "模型", "text") +
     fieldHtml("default", "temperature", "温度", "number") +
-    fieldHtml("default", "max_tokens", "最大Token", "number") +
+    fieldHtml("default", "auto_tokens", "输出预算", "select") +
+    fieldHtml("default", "max_tokens", "手动输出上限（Token，仅手动模式生效）", "number") +
+    fieldHtml("default", "reasoning_effort", "推理强度", "select") +
     fieldHtml("default", "transport", "传输层", "select") +
     fbField("default", "fb_base_url", "备用端点 Base URL（可选）", "base_url") +
     fbField("default", "fb_api_key", "备用端点 API Key（可选）", "api_key") +
@@ -568,6 +589,19 @@ function renderDefault() {
 async function load() {
   const r = await API.get("/api/settings");
   SETTINGS = r.settings;
+  TOKEN_BUDGETS = r.token_budgets || {};
+  $("token-guide").textContent = "推荐保持自动：背景 " + (TOKEN_BUDGETS.background || 12288)
+    + "、卷规划 " + (TOKEN_BUDGETS.outline || 10240) + "、改编设定 " + (TOKEN_BUDGETS.adapt_setting || 16384)
+    + " Token。细纲随批次章数调整，正文按每章字数预留（2250字约8192 Token）。达到上限会自动接续；端点明确返回容量限制时自动降低预算。Token是单次输出额度，不是模型上下文总容量。短问好成功不代表长任务稳定。";
+  $("test-writing").onclick = async () => {
+    const btn = $("test-writing"); btn.disabled = true;
+    $("default-msg").textContent = "正在用较长资料试写约800字…";
+    try {
+      const result = await API.post("/api/test-connection", {config: roleCfg("default"), role:"default", mode:"writing"});
+      $("default-msg").textContent = `${result.note} · ${result.output_chars}字 · ${result.latency_ms}ms · ${result.max_tokens} Token`;
+    } catch (e) { $("default-msg").textContent = "试写失败：" + e.message; }
+    finally { btn.disabled = false; loadConn(); }
+  };
   ROLE_ORDER = (r.roles || ROLE_ORDER).filter((role) => role !== "default");
   Object.assign(LABELS, r.labels || {});
   renderDefault();

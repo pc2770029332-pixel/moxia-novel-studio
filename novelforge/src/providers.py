@@ -21,7 +21,7 @@ from . import config
 
 PATH: Path = config.CONFIG_DIR / "providers.json"
 MAX_PROVIDERS = 20
-_FIELDS = ("base_url", "api_key", "model", "transport", "temperature", "max_tokens")
+_FIELDS = ("base_url", "api_key", "model", "transport", "temperature", "max_tokens", "auto_tokens", "reasoning_effort")
 
 
 def _load() -> list[dict[str, Any]]:

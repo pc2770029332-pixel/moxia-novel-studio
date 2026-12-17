@@ -675,12 +675,14 @@ def platform_recommend(platform: str = "fanqie", total_words: int = 600000) -> J
 
 @app.get("/api/settings")
 def get_settings() -> JSONResponse:
+    from .token_budget import TASK_TOKENS
     settings = _raw_settings()
     masked: dict[str, dict[str, Any]] = {}
     for role, cfg in settings.items():
         masked[role] = dict(cfg)
         _mask_key(masked[role])
-    return JSONResponse({"settings": masked, "roles": config.ROLES, "labels": config.ROLE_LABELS, "keys_are_masked": True})
+    return JSONResponse({"settings": masked, "roles": config.ROLES, "labels": config.ROLE_LABELS,
+                         "keys_are_masked": True, "token_budgets": TASK_TOKENS})
 
 
 @app.post("/api/settings")
@@ -792,6 +794,7 @@ def reset_prompt(payload: dict | None = None) -> JSONResponse:
 class ConnectionTestPayload(BaseModel):
     config: dict[str, Any]
     role: str = "default"
+    mode: str = "quick"
 
 
 def _merge_test_config(role: str, raw: dict[str, Any]) -> dict[str, Any]:
@@ -834,6 +837,8 @@ def _merge_test_config(role: str, raw: dict[str, Any]) -> dict[str, Any]:
 async def test_connection(payload: ConnectionTestPayload) -> JSONResponse:
     from .llm_client import LLMClient, LLMConfig, LLMError
     cfg = LLMConfig.from_dict(_merge_test_config(payload.role, payload.config))
+    writing = payload.mode == "writing"
+    cfg = cfg.for_task(payload.role if writing else "test", 2250, 3)
     if not cfg.api_key:
         raise HTTPException(status_code=400, detail="请先填写 API Key")
     client = LLMClient()
@@ -841,10 +846,16 @@ async def test_connection(payload: ConnectionTestPayload) -> JSONResponse:
     t0 = time.monotonic()
     try:
         chunks: list[str] = []
-        async for delta in client.chat_stream(cfg, [{"role": "user", "content": "用一句话问好。"}], role="test"):
+        test_prompt = ("参考资料：\n" + ("校园里有图书馆、教室与公交站，人物各有自己的目标，不能靠巧合推动事件。\n" * 300)
+                       + "\n请根据以上资料写一段约800字的轻松校园故事。只写正文，不解释、不分析。") if writing else "用一句话问好。"
+        async for delta in client.chat_stream(cfg, [{"role": "user", "content": test_prompt}], role="test"):
             chunks.append(delta)
         elapsed = int((time.monotonic() - t0) * 1000)
-        return JSONResponse({"ok": True, "model": cfg.model, "latency_ms": elapsed, "reply": "".join(chunks).strip()[:200]})
+        return JSONResponse({"ok": True, "model": cfg.model, "latency_ms": elapsed,
+                             "mode": payload.mode, "max_tokens": cfg.max_tokens,
+                             "output_chars": len("".join(chunks)),
+                             "note": "较长输入试写通过，真实小说请求仍取决于当时的上游服务" if writing else "一句话连通测试通过，尚未验证长任务",
+                             "reply": "".join(chunks).strip()[:200]})
     except LLMError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     except Exception as exc:

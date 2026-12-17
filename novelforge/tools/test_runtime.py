@@ -111,6 +111,22 @@ async def test_recovery_details():
         assert "第 4 章" in restored.chapter_outline
         print("✅ 未启动项目保持待启动，批内恢复与调整批量不漏章")
 
+        # A process shutdown can race with the human-review gate save. A step
+        # still marked running plus saved review content means await approval,
+        # not rerun generation.
+        gate = make_workflow("review-gate-race")
+        gate.volume_plan = "# 已生成的卷规划\n\n请由作者审核。"
+        gate._write("volumes/001/volume-plan.md", gate.volume_plan)
+        gate.current_step, gate.status = "review", "running"
+        gate.steps["review"].status = "running"
+        gate.error_message = ""
+        gate._save_state()
+        restored_gate = NovelWorkflow.restore(gate.output_dir, {"default": {}})
+        assert restored_gate.status == "awaiting_review", restored_gate.status
+        assert restored_gate.current_step == "review"
+        assert "请由作者审核" in restored_gate.volume_plan
+        print("✅ 重启时保留人工审核门，不会把已生成规划误报中断")
+
         wf = make_workflow("partial")
         ready = asyncio.Event()
 
@@ -171,8 +187,8 @@ def test_sse_parser():
     events = LLMClient._parse_sse_line('data: {"choices":[{"delta":{"reasoning_content":"分析","content":"正文"}}]}')
     assert ("content", "正文") in events
     events = LLMClient._parse_sse_line('data: {"choices":[{"delta":{},"finish_reason":"length"}]}')
-    assert any(kind == "error" for kind, _ in events)
-    print("✅ 同帧推理与正文完整接收，达到输出上限明确报错")
+    assert any(kind == "length" for kind, _ in events)
+    print("✅ 同帧推理与正文完整接收，达到输出上限进入专用接续分支")
 
 
 async def run():
