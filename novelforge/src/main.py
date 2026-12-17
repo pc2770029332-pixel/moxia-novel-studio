@@ -512,9 +512,9 @@ def _soft_delete(path: Path, kind: str) -> Path:
         dest = dest_root / f"{path.name}-{stamp}-{n}"
         n += 1
     shutil.move(str(path), str(dest))
-    (dest / ".origin.json").write_text(
-        json.dumps({"origin": str(path), "kind": kind, "deleted_at": time.strftime("%Y-%m-%dT%H:%M:%S")},
-                   ensure_ascii=False, indent=2), encoding="utf-8")
+    write_text(dest / ".origin.json",
+               json.dumps({"origin": str(path), "kind": kind, "deleted_at": time.strftime("%Y-%m-%dT%H:%M:%S")},
+                          ensure_ascii=False, indent=2))
     return dest
 
 
@@ -1280,7 +1280,7 @@ def rename_distill(job_id: str, payload: RenamePayload) -> JSONResponse:
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
                 meta["title"] = title
-                meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+                write_text(meta_path, json.dumps(meta, ensure_ascii=False, indent=2))
             except Exception:
                 pass
     return JSONResponse({"ok": True, "id": job_id, "title": title, "output_dir": str(new_dir)})

@@ -36,8 +36,9 @@ def _load() -> list[dict[str, Any]]:
 
 
 def _save(items: list[dict[str, Any]]) -> None:
+    from .storage import write_text
     PATH.parent.mkdir(parents=True, exist_ok=True)
-    PATH.write_text(json.dumps({"providers": items}, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_text(PATH, json.dumps({"providers": items}, ensure_ascii=False, indent=2))
     try:
         os.chmod(PATH, 0o600)
     except Exception:

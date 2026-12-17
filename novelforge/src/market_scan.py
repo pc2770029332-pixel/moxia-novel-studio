@@ -37,6 +37,7 @@ from typing import Any, Callable
 import httpx
 
 from .fanqie_font import decode as decode_font
+from .storage import write_text
 from .market_elements import element_matrix, extract_completion, extract_tags, title_stats
 from .market_score import score_books, trope_stats
 
@@ -853,10 +854,9 @@ def write_outputs(books: list[dict], notes: list[str], out_dir: Path, meta: dict
         "notes": notes,
         "meta": {**meta, "scanned_at": datetime.datetime.now().isoformat(timespec="seconds")},
     }
-    (out_dir / "books.json").write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_text(out_dir / "books.json", json.dumps(payload, ensure_ascii=False, indent=2))
     text = render(agg, notes, picks, trend)
-    (out_dir / "题材分布.md").write_text(text, encoding="utf-8")
+    write_text(out_dir / "题材分布.md", text)
     return {"dir": str(out_dir), "aggregate": safe, "markdown": text, "picks": picks,
             "trend": trend, "tropes": payload["tropes"],
             "elements": payload["elements"], "titles": payload["titles"],

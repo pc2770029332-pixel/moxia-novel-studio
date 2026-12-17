@@ -694,7 +694,7 @@ class NovelWorkflow:
         try:
             p = self._index_path()
             p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(json.dumps({"chapters": idx}, ensure_ascii=False), encoding="utf-8")
+            write_text(p, json.dumps({"chapters": idx}, ensure_ascii=False))
         except Exception:
             pass
 
@@ -724,11 +724,11 @@ class NovelWorkflow:
             return
         p = self._state_path()
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(self.continuity_state, ensure_ascii=False, indent=2), encoding="utf-8")
+        write_text(p, json.dumps(self.continuity_state, ensure_ascii=False, indent=2))
         md = render_continuity_md(self.continuity_state)
         if md:
             self.continuity = md
-            (self.output_dir / "memory" / "continuity.md").write_text(md, encoding="utf-8")
+            write_text(self.output_dir / "memory" / "continuity.md", md)
 
     def _merge_continuity(self, new_state: dict[str, Any], chapter_no: int) -> dict[str, Any]:
         """把模型返回的新状态并进旧状态。
@@ -823,20 +823,19 @@ class NovelWorkflow:
         if start_no == 0 and not shards:
             chunks = [items[i:i + FACTS_ARCHIVE_SHARD] for i in range(0, len(items), FACTS_ARCHIVE_SHARD)]
             for i, chunk in enumerate(chunks, 1):
-                (d / f"{i:04d}.json").write_text(
-                    json.dumps({"facts": chunk}, ensure_ascii=False, indent=1), encoding="utf-8")
+                write_text(d / f"{i:04d}.json",
+                           json.dumps({"facts": chunk}, ensure_ascii=False, indent=1))
         else:
             # 只有最后一个分片是可追加的；溢出再开新片
             keep = items[:FACTS_ARCHIVE_SHARD]
             rest = items[FACTS_ARCHIVE_SHARD:]
             if keep != [str(x) for x in (json.loads(shards[-1].read_text(encoding="utf-8")).get("facts") or [])]:
-                shards[-1].write_text(json.dumps({"facts": keep}, ensure_ascii=False, indent=1), encoding="utf-8")
+                write_text(shards[-1], json.dumps({"facts": keep}, ensure_ascii=False, indent=1))
             n = start_no
             for i in range(0, len(rest), FACTS_ARCHIVE_SHARD):
                 n += 1
-                (d / f"{n:04d}.json").write_text(
-                    json.dumps({"facts": rest[i:i + FACTS_ARCHIVE_SHARD]}, ensure_ascii=False, indent=1),
-                    encoding="utf-8")
+                write_text(d / f"{n:04d}.json",
+                           json.dumps({"facts": rest[i:i + FACTS_ARCHIVE_SHARD]}, ensure_ascii=False, indent=1))
 
     def _load_archived_facts(self) -> list[str]:
         """读全部归档分片（顺序稳定，用于相关度打分的候选池）。"""
@@ -978,7 +977,7 @@ class NovelWorkflow:
             hist = self.output_dir / ".history"
             hist.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-            (hist / f"{path.stem}-{stamp}{path.suffix}").write_text(old, encoding="utf-8")
+            write_text(hist / f"{path.stem}-{stamp}{path.suffix}", old)
             same = sorted(hist.glob(f"{path.stem}-*{path.suffix}"))
             for p in same[:-HISTORY_KEEP]:
                 p.unlink(missing_ok=True)
@@ -1458,7 +1457,7 @@ class NovelWorkflow:
             h = hashlib.sha256(body.encode("utf-8")).hexdigest()[:10]
             target = f"prompts-{h}.md"
             if not (self.output_dir / target).exists():
-                (self.output_dir / target).write_text(body, encoding="utf-8")
+                write_text(self.output_dir / target, body)
             self._prompt_snapshot = target
         except Exception:
             pass

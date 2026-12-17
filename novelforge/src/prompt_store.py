@@ -288,7 +288,8 @@ def _persist() -> None:
     try:
         p = _Path(_store_path)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(_json.dumps(dirty, ensure_ascii=False, indent=2), encoding="utf-8")
+        from .storage import write_text as _write_text
+        _write_text(p, _json.dumps(dirty, ensure_ascii=False, indent=2))
     except Exception:
         pass
 

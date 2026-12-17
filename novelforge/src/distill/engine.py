@@ -1228,8 +1228,8 @@ class DistillJob:
             overview_md = await self._render_overview()
             await self._write_and_notify("蒸馏总览.md", overview_md)
 
-            (self.output_dir / "distillation.json").write_text(
-                json.dumps(self.state.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+            write_text(self.output_dir / "distillation.json",
+                       json.dumps(self.state.to_dict(), ensure_ascii=False, indent=2))
 
             # 收尾自检：任务显示「完成」但少一份产物，比直接报错更坑人。
             # 这里把「应该有但没有」的文件点名说出来，用户才知道要不要重跑。

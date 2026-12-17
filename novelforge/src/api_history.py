@@ -45,6 +45,7 @@ async def load(limit: int = 50) -> list[dict]:
 async def clear() -> None:
     try:
         if API_LOG_FILE.exists():
-            API_LOG_FILE.write_text("", encoding="utf-8")
+            from .storage import write_text
+            write_text(API_LOG_FILE, "")
     except Exception:
         pass

@@ -35,6 +35,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ..distill import parts as P
+from ..storage import write_text
 
 MATERIAL_DIR = "素材"
 INDEX_NAME = "index.json"
@@ -94,8 +95,7 @@ def load_index(project_dir: str | Path) -> dict:
 def _save_index(project_dir: str | Path, idx: dict) -> None:
     d = material_dir(project_dir)
     d.mkdir(parents=True, exist_ok=True)
-    _index_path(project_dir).write_text(
-        json.dumps(idx, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_text(_index_path(project_dir), json.dumps(idx, ensure_ascii=False, indent=2))
 
 
 # ---------------------------------------------------------------- 挂载
@@ -155,7 +155,7 @@ def mount(project_dir: str | Path, distill_dir: str | Path, *,
         for note in p.notes:
             header += f">\n> ⚠️ {note}\n"
         text = header + "\n" + _BODY_MARK + "\n\n" + p.content.strip() + "\n"
-        (mdir / f"{key}.md").write_text(text, encoding="utf-8")
+        write_text(mdir / f"{key}.md", text)
 
         entry = {
             "name": p.name,
@@ -175,16 +175,16 @@ def mount(project_dir: str | Path, distill_dir: str | Path, *,
                 entry.setdefault("notes", []).append(
                     "这份蒸馏没带量化统计，文风只能靠文字描述约束，润色前不会做数字体检。")
             if stats:
-                (mdir / "style.json").write_text(
-                    json.dumps(stats, ensure_ascii=False, indent=1), encoding="utf-8")
+                write_text(mdir / "style.json",
+                           json.dumps(stats, ensure_ascii=False, indent=1))
                 entry["targets"] = len(stats)
 
         # 细纲另存一份结构化数据：逐章取用要靠它，回解析 md 太脆
         if key == "outline":
             rows = P.load_outline_rows(d)
             if rows:
-                (mdir / "outline.json").write_text(
-                    json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+                write_text(mdir / "outline.json",
+                           json.dumps(rows, ensure_ascii=False, indent=1))
                 entry["rows"] = len(rows)
                 entry["bad_rows"] = sum(1 for r in rows if isinstance(r, dict) and r.get("error"))
         blocks[key] = entry
@@ -268,8 +268,7 @@ def replace_block(project_dir: str | Path, key: str, content: str, *, note: str 
 
     header = (f"# {meta['name']}\n\n"
               f"> {note or '本项目自己写的'} ｜ 更新于 {_now()[:10]}\n")
-    (mdir / f"{key}.md").write_text(
-        header + "\n" + _BODY_MARK + "\n\n" + body + "\n", encoding="utf-8")
+    write_text(mdir / f"{key}.md", header + "\n" + _BODY_MARK + "\n\n" + body + "\n")
 
     idx = load_index(project_dir)
     idx.setdefault("blocks", {})[key] = {

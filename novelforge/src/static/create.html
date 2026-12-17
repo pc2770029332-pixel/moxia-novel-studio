@@ -339,8 +339,7 @@ function renderStage() {
     ${statusBadge(state.status)}
     <span class="pill">已写 ${state.chapters_count || 0} 章</span>
     <span class="pill">第 ${state.current_chapter || 0}/${state.input ? state.input.chapters : "?"} 章</span>
-    ${state.reference_name ? '<span class="pill">参考：' + esc(state.reference_name) + "</span>" : ""}
-    ${state.error_message ? '<span class="pill pill--error">' + esc(state.error_message) + "</span>" : ""}`;
+    ${state.reference_name ? '<span class="pill">参考：' + esc(state.reference_name) + "</span>" : ""}`;
   renderSummary();
 }
 
@@ -1034,8 +1033,33 @@ function applyFullState(d) {
   $("start").disabled = adaptBusy || !!d.current_step || d.status === "running" || d.status === "done";
   if (!runStart) { runStart = Date.now(); baseChapters = d.chapters_count || 0; }
   renderStage(); renderReview(); renderDownload(); renderTiming(); renderRecovery();
+  fillStreamFromState(d);
   if (state.status === "done") { buf.flushNow(); $("cancel").disabled = true; loadHistory(); }
-  if (state.status === "error") { buf.flushNow(); $("cancel").disabled = true; toast("创作出错：" + (state.error_message || ""), true); }
+  if (state.status === "error") { buf.flushNow(); $("cancel").disabled = true; toast("创作出错，原因和恢复选项见下方", true); }
+}
+
+// 刷新 / 重进项目 / 停在审核门或出错后，实时输出框原本是空的（黑框看着像坏了）。
+// 快照里其实带着当前步骤已生成的正文，这里把它填回去；正在流式追加时不覆盖，免得倒退。
+function fillStreamFromState(d) {
+  const el = $("stream");
+  if (!el || !d || !d.steps) return;
+  const cur = (el.textContent || "").trim();
+  if (cur && cur !== "—") return;
+  const reviewKeyOf = {
+    awaiting_background_review: "background",
+    awaiting_review: "outline",
+    awaiting_chapter_review: "chapter_outline",
+  };
+  let key = reviewKeyOf[d.status] || "";
+  if (!key && (d.status === "running" || d.status === "error" || d.status === "interrupted")) {
+    key = d.current_step || "";
+  }
+  const text = key && d.steps[key] && d.steps[key].output;
+  if (!text) return;
+  if (!buf) buf = createTextBuffer(el);
+  buf.flushNow();
+  el.textContent = text;
+  el.scrollTop = 0;
 }
 
 // 单步更新：只把这一条并进 state.steps，绝不动 status / id / current_chapter
