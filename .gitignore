@@ -70,3 +70,10 @@ novelforge/.backup-*/
 
 # ===== novelforge 自检用的真蒸馏样本（264K，派生自真书，不入库）=====
 novelforge/tools/fixtures/
+
+# 个人小说稿件与临时文档（不入库）
+末世倒计时_前三章样章.md
+高武_*.md
+换皮方案_修改意见.md
+项目进展与接续.md
+.workbuddy-ai/

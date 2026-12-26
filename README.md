@@ -250,7 +250,7 @@ https://dafbeb541bf14a6b88747d0de6be71ec.sg.agentos-app.run
 **套壳是 Capacitor 8.5**，工程在仓库根目录（`android/` + `capacitor.config.json`）：
 
 ```bash
-cd /Users/pengzhi/Desktop/全流程小说创作       # ★ 注意是仓库根，不是 app/
+cd ~/Desktop/全流程小说创作       # ★ 注意是仓库根，不是 app/
 unset NODE_OPTIONS                            # 必做（托管 node 的 FS shim 会拦 mkdir/symlink）
 
 # 1) 先在 app/ 里出新产物（网页版和 App 用的是同一份）
@@ -359,7 +359,7 @@ MOXIA_WEB_ROOT=../site /usr/local/bin/npm run verify   # 验「真正要发出�
 
 ### 第二条：用 git 存档版本
 
-- 仓库位置：本目录（`/Users/pengzhi/Desktop/全流程小说创作`）。
+- 仓库位置：本目录（`~/Desktop/全流程小说创作`）。
 - **每次有较大更新（新功能跑通、架构调整、界面大改），必须提交 commit 并打 tag 存档。**
 - 存档标签格式：`v<主>.<次>.<修订>-<日期>`，例如 `v0.3.0-20260920`。
 - 每次存档都要在 `CHANGELOG.md` 里写一条人话说明：**这次加了什么、现在能干什么了**。
